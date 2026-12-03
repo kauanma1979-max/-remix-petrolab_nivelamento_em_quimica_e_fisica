@@ -1,0 +1,320 @@
+@import "tailwindcss";
+
+:root {
+  /* Sistema Cromático PetroLab 2026 — Science Premium + Engineering Precision (WCAG 2.2 AA) */
+  --color-sidebar-bg: #14213d;
+  --color-sidebar-surface: #1b2c4e;
+  --color-sidebar-active: #233863;
+  --color-sidebar-border: #263a62;
+  --color-sidebar-text: #e2e8f0;
+  --color-sidebar-muted: #94a3b8;
+
+  /* Química: Verde-Petróleo Científico */
+  --color-primary: #0f766e;
+  --color-primary-vivid: #0d9488;
+  --color-primary-hover: #115e59;
+  --color-primary-soft: #ecfdf5;
+  --color-primary-border: #99f6e4;
+
+  /* Física: Azul-Petróleo / Cobalto Técnico */
+  --color-secondary: #1e3a8a;
+  --color-secondary-vivid: #2563eb;
+  --color-secondary-hover: #172554;
+  --color-secondary-soft: #eff6ff;
+  --color-secondary-border: #bfdbfe;
+
+  /* Destaque Científico (Ciano / Energia) */
+  --color-cyan: #06b6d4;
+  --color-cyan-text: #0e7490;
+  --color-cyan-soft: #ecfeff;
+  --color-cyan-border: #a5f3fc;
+
+  /* Âmbar / Atenção */
+  --color-accent: #b45309;
+  --color-accent-vivid: #f59e0b;
+  --color-accent-soft: #fffbeb;
+  --color-accent-border: #fde68a;
+
+  /* Superfícies & Fundos */
+  --color-bg: #f4f7fb;
+  --color-surface: #ffffff;
+  --color-surface-muted: #f8fafc;
+  --color-surface-elevated: #fcfdff;
+  --color-surface-dark: #0f172a;
+
+  /* Tipografia & Bordas */
+  --color-text: #172033;
+  --color-text-secondary: #334155;
+  --color-text-muted: #64748b;
+
+  --color-border: #e2e8f0;
+  --color-border-strong: #cbd5e1;
+
+  /* Semânticas */
+  --color-success: #047857;
+  --color-success-vivid: #059669;
+  --color-success-soft: #ecfdf5;
+  --color-success-border: #a7f3d0;
+  --color-success-text: #064e3b;
+
+  --color-warning: #b45309;
+  --color-warning-vivid: #f59e0b;
+  --color-warning-soft: #fffbeb;
+  --color-warning-border: #fde68a;
+  --color-warning-text: #78350f;
+
+  --color-error: #dc2626;
+  --color-error-vivid: #ef4444;
+  --color-error-soft: #fef2f2;
+  --color-error-border: #fecaca;
+  --color-error-text: #7f1d1d;
+
+  --color-info: #0284c7;
+  --color-info-soft: #f0f9ff;
+  --color-info-border: #bae6fd;
+  --color-info-text: #0c4a6e;
+
+  --radius-sm: 0.5rem;
+  --radius-md: 0.75rem;
+  --radius-lg: 1rem;
+  --shadow-sm: 0 1px 2px 0 rgb(20 33 61 / 0.04);
+  --shadow-md: 0 8px 20px -8px rgb(20 33 61 / 0.1);
+  --shadow-modal: 0 22px 42px -12px rgb(15 23 42 / 0.24);
+  --ease-ui: cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+@theme {
+  --font-display: "Manrope", "Outfit", ui-sans-serif, system-ui, sans-serif;
+  --font-sans: "Plus Jakarta Sans", ui-sans-serif, system-ui, sans-serif;
+  --font-mono: "IBM Plex Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+}
+
+@layer base {
+  html {
+    font-family: var(--font-sans);
+    background-color: var(--color-bg);
+    color: var(--color-text);
+    scroll-behavior: smooth;
+    font-size: 16px;
+  }
+
+  body {
+    background-color: var(--color-bg);
+    color: var(--color-text);
+    line-height: 1.6;
+    overflow-x: hidden;
+  }
+
+  h1, h2, h3, h4, .font-display {
+    font-family: var(--font-display);
+    text-wrap: balance;
+    letter-spacing: -0.02em;
+  }
+
+  :focus-visible {
+    outline: 2px solid var(--color-secondary-vivid);
+    outline-offset: 2px;
+  }
+
+  .tabular-nums {
+    font-variant-numeric: tabular-nums;
+  }
+}
+
+/* Tipografia fluida padronizada */
+.type-page-title {
+  font-family: var(--font-display);
+  font-size: clamp(1.375rem, 1.15rem + 1vw, 1.85rem);
+  font-weight: 800;
+  line-height: 1.2;
+  color: var(--color-text);
+}
+
+.type-section-title {
+  font-family: var(--font-display);
+  font-size: clamp(1.0625rem, 0.98rem + 0.35vw, 1.25rem);
+  font-weight: 700;
+  line-height: 1.3;
+  color: var(--color-text);
+}
+
+.type-eyebrow {
+  font-size: 0.75rem;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
+
+.type-body {
+  font-size: 0.9375rem;
+  line-height: 1.65;
+  color: var(--color-text-secondary);
+}
+
+/* Skip link de acessibilidade */
+.skip-link {
+  position: absolute;
+  left: -9999px;
+  top: 0.5rem;
+  z-index: 100;
+  background: var(--color-sidebar-bg);
+  color: #ffffff;
+  padding: 0.625rem 1rem;
+  border-radius: var(--radius-sm);
+  font-size: 0.875rem;
+  font-weight: 600;
+}
+.skip-link:focus {
+  left: 0.75rem;
+}
+
+/* Superfícies & Controles */
+.surface-card {
+  background-color: var(--color-surface);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-lg);
+  box-shadow: var(--shadow-sm);
+}
+
+.surface-inset {
+  background-color: var(--color-surface-muted);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-md);
+}
+
+.formula-display {
+  font-family: var(--font-mono);
+  background: linear-gradient(135deg, #14213d 0%, #0f172a 100%);
+  color: #f8fafc;
+  border: 1px solid #263a62;
+  border-radius: var(--radius-md);
+  letter-spacing: 0.01em;
+}
+
+.btn-primary {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.5rem;
+  min-height: 44px;
+  padding: 0.5rem 1rem;
+  border-radius: var(--radius-sm);
+  background-color: var(--color-primary);
+  color: #ffffff;
+  font-size: 0.875rem;
+  font-weight: 600;
+  white-space: nowrap;
+  flex-shrink: 0;
+  cursor: pointer;
+  transition: background-color 160ms var(--ease-ui), transform 120ms var(--ease-ui);
+}
+.btn-primary:hover:not(:disabled) {
+  background-color: var(--color-primary-hover);
+}
+.btn-primary:active:not(:disabled) {
+  transform: scale(0.985);
+}
+.btn-primary:disabled {
+  background-color: var(--color-border-strong);
+  color: var(--color-text-muted);
+  cursor: not-allowed;
+}
+
+.btn-physics {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.5rem;
+  min-height: 44px;
+  padding: 0.5rem 1rem;
+  border-radius: var(--radius-sm);
+  background-color: var(--color-secondary);
+  color: #ffffff;
+  font-size: 0.875rem;
+  font-weight: 600;
+  white-space: nowrap;
+  flex-shrink: 0;
+  cursor: pointer;
+  transition: background-color 160ms var(--ease-ui), transform 120ms var(--ease-ui);
+}
+.btn-physics:hover:not(:disabled) {
+  background-color: var(--color-secondary-hover);
+}
+.btn-physics:active:not(:disabled) {
+  transform: scale(0.985);
+}
+.btn-physics:disabled {
+  background-color: var(--color-border-strong);
+  color: var(--color-text-muted);
+  cursor: not-allowed;
+}
+
+.btn-secondary {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.45rem;
+  min-height: 40px;
+  padding: 0.45rem 0.9rem;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--color-border-strong);
+  background-color: var(--color-surface);
+  color: var(--color-text-secondary);
+  font-size: 0.8125rem;
+  font-weight: 600;
+  white-space: nowrap;
+  flex-shrink: 0;
+  cursor: pointer;
+  transition: background-color 150ms var(--ease-ui), border-color 150ms var(--ease-ui), color 150ms var(--ease-ui);
+}
+.btn-secondary:hover:not(:disabled) {
+  background-color: var(--color-surface-muted);
+  border-color: var(--color-text-muted);
+  color: var(--color-text);
+}
+
+.input-control {
+  width: 100%;
+  min-height: 42px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--color-border-strong);
+  background-color: var(--color-surface);
+  color: var(--color-text);
+  font-size: 0.875rem;
+  padding: 0.5rem 0.75rem;
+  transition: border-color 150ms var(--ease-ui), box-shadow 150ms var(--ease-ui);
+}
+.input-control:focus {
+  border-color: var(--color-secondary-vivid);
+  box-shadow: 0 0 0 3px rgb(37 99 235 / 0.12);
+  outline: none;
+}
+
+/* Container queries para painéis responsivos */
+.cq-panel {
+  container-type: inline-size;
+}
+
+@keyframes viewEnter {
+  from {
+    opacity: 0;
+    transform: translateY(4px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.animate-view-enter {
+  animation: viewEnter 180ms var(--ease-ui);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}
