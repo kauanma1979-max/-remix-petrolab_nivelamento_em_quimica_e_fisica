@@ -4,6 +4,7 @@ import {
   ArrowRight,
   Atom,
   BookOpen,
+  Calculator,
   Clock,
   FlaskConical,
   HelpCircle,
@@ -16,6 +17,7 @@ import {
 } from 'lucide-react';
 import { CHEMISTRY_TRACK } from '../data/chemistryTrack';
 import { FORMULA_LIBRARY } from '../data/formulas';
+import { MATH_TRACK } from '../data/mathTrack';
 import { PHYSICS_TRACK } from '../data/physicsTrack';
 import { ALL_QUESTIONS } from '../data/questionBank';
 import { VIDEO_RESOURCES } from '../data/videos';
@@ -142,13 +144,17 @@ export function CorrelationsDashboardView({
 
   // Matriz completa por etapa cruzando Trilha + Questões + Vídeos + Fórmulas
   const stageMatrix = useMemo(() => {
-    const allStages = [...CHEMISTRY_TRACK, ...PHYSICS_TRACK].filter((s) =>
+    const allStages = [...MATH_TRACK, ...CHEMISTRY_TRACK, ...PHYSICS_TRACK].filter((s) =>
       discFilter === 'all' ? true : s.discipline === discFilter
     );
 
     return allStages.map((stage) => {
       const progressMap =
-        stage.discipline === 'quimica' ? state.chemistryStages : state.physicsStages;
+        stage.discipline === 'matematica'
+          ? state.mathStages
+          : stage.discipline === 'quimica'
+            ? state.chemistryStages
+            : state.physicsStages;
       const prog = progressMap[stage.stageNumber];
       const stageAttempts = filteredAttempts.filter(
         (a) => a.discipline === stage.discipline && a.stageNumber === stage.stageNumber
@@ -179,7 +185,7 @@ export function CorrelationsDashboardView({
 
       return {
         key: `${stage.discipline}-${stage.stageNumber}`,
-        shortCode: `${stage.discipline === 'quimica' ? 'Q' : 'F'}${stage.stageNumber}`,
+        shortCode: `${stage.discipline === 'matematica' ? 'M' : stage.discipline === 'quimica' ? 'Q' : 'F'}${stage.stageNumber}`,
         discipline: stage.discipline,
         stageNumber: stage.stageNumber,
         title: stage.title,
@@ -200,6 +206,7 @@ export function CorrelationsDashboardView({
     });
   }, [
     discFilter,
+    state.mathStages,
     state.chemistryStages,
     state.physicsStages,
     state.watchedVideoIds,
@@ -210,11 +217,13 @@ export function CorrelationsDashboardView({
   // KPIs de correlação cruzada
   const kpis = useMemo(() => {
     const relevantStagesCount =
-      discFilter === 'quimica'
-        ? CHEMISTRY_TRACK.length
-        : discFilter === 'fisica'
-          ? PHYSICS_TRACK.length
-          : CHEMISTRY_TRACK.length + PHYSICS_TRACK.length;
+      discFilter === 'matematica'
+        ? MATH_TRACK.length
+        : discFilter === 'quimica'
+          ? CHEMISTRY_TRACK.length
+          : discFilter === 'fisica'
+            ? PHYSICS_TRACK.length
+            : MATH_TRACK.length + CHEMISTRY_TRACK.length + PHYSICS_TRACK.length;
 
     const completedStages = stageMatrix.filter((s) => s.completed).length;
     const stageCompletionPct = (completedStages / relevantStagesCount) * 100;
@@ -241,7 +250,7 @@ export function CorrelationsDashboardView({
       stageCompletionPct * 0.4 +
         accuracyPct * 0.35 +
         videoCoveragePct * 0.15 +
-        (discFilter === 'fisica' ? accuracyPct : periodicAccPct) * 0.1
+        (discFilter === 'fisica' || discFilter === 'matematica' ? accuracyPct : periodicAccPct) * 0.1
     );
 
     // Ganho Diagnóstico -> Avaliação
@@ -342,7 +351,13 @@ export function CorrelationsDashboardView({
           cumulativePct: Math.round((totalRight / (i + 1)) * 100),
           rollingPct: Math.round((rollingRight / windowSlice.length) * 100),
           modeLabel: MODE_LABELS[att.mode],
-          stageLabel: `${att.discipline === 'quimica' ? 'Química' : 'Física'} · E${att.stageNumber}`,
+          stageLabel: `${
+            att.discipline === 'matematica'
+              ? `Matemática · M${att.stageNumber}`
+              : att.discipline === 'quimica'
+                ? `Química · E${att.stageNumber}`
+                : `Física · E${att.stageNumber}`
+          }`,
           isCorrect: att.isCorrect,
           dateStr: new Date(att.timestamp).toLocaleDateString('pt-BR', {
             day: '2-digit',
@@ -356,11 +371,17 @@ export function CorrelationsDashboardView({
     return points;
   }, [filteredAttempts]);
 
-  // Radar 6D Química vs Física entre todas as abas
+  // Radar 6D Matemática vs Química vs Física entre todas as abas
   const radarData = useMemo(() => {
     const computeDisciplineProfile = (disc: Discipline) => {
-      const stages = disc === 'quimica' ? CHEMISTRY_TRACK : PHYSICS_TRACK;
-      const stageProg = disc === 'quimica' ? state.chemistryStages : state.physicsStages;
+      const stages =
+        disc === 'matematica' ? MATH_TRACK : disc === 'quimica' ? CHEMISTRY_TRACK : PHYSICS_TRACK;
+      const stageProg =
+        disc === 'matematica'
+          ? state.mathStages
+          : disc === 'quimica'
+            ? state.chemistryStages
+            : state.physicsStages;
       const completedPct = Math.round(
         (Object.values(stageProg).filter((s) => s.completed).length / stages.length) * 100
       );
@@ -405,8 +426,7 @@ export function CorrelationsDashboardView({
           : 0;
       const formulaAndMasteryPct = Math.round(domSubPct * 0.7 + formPct * 0.3);
 
-      // Engajamento: tempo (meta 60 min = 100%) + tabela periódica para química
-      const timePct = Math.min(100, Math.round((state.studySeconds[disc] / 3600) * 100));
+      const timePct = Math.min(100, Math.round(((state.studySeconds[disc] ?? 0) / 3600) * 100));
       const periodicPct =
         state.periodicLearningStats.length > 0
           ? Math.round(
@@ -432,6 +452,7 @@ export function CorrelationsDashboardView({
         'Domínio & Fórmulas',
         'Dedicação / Tabela 118',
       ],
+      matematica: computeDisciplineProfile('matematica'),
       quimica: computeDisciplineProfile('quimica'),
       fisica: computeDisciplineProfile('fisica'),
     };
@@ -542,7 +563,7 @@ export function CorrelationsDashboardView({
       });
     }
 
-    if (discFilter !== 'fisica' && state.periodicLearningStats.length < 5) {
+    if (discFilter !== 'fisica' && discFilter !== 'matematica' && state.periodicLearningStats.length < 5) {
       insights.push({
         title: 'Correlacione Química com a Tabela Periódica 118',
         description: `Você registrou ${state.periodicLearningStats.length} desafio(s) no Modo Aprendizagem. Praticar os 7 desafios consolida valência, íons e tendências das Etapas 2 e 3.`,
@@ -555,9 +576,9 @@ export function CorrelationsDashboardView({
       insights.push({
         title: 'Gere seus primeiros pontos de correlação',
         description:
-          'Responda ao Diagnóstico da Etapa 1 de Química ou Física e assista a uma videoaula para ver a curva temporal e os coeficientes de correlação ganharem forma.',
-        ctaLabel: 'Iniciar Química Etapa 1',
-        action: () => onOpenStage('quimica', 1),
+          'Responda ao Diagnóstico do Módulo 1 de Matemática ou da Etapa 1 de Química/Física para ver a curva temporal e os coeficientes de correlação ganharem forma.',
+        ctaLabel: 'Iniciar Matemática M1',
+        action: () => onOpenStage('matematica', 1),
       });
     }
 
@@ -574,8 +595,8 @@ export function CorrelationsDashboardView({
       ? stageMatrix.find((s) => s.key === hoveredStageKey) ?? null
       : null;
 
-  const totalStudySec = state.studySeconds.quimica + state.studySeconds.fisica;
-  const chemTimePct = totalStudySec > 0 ? Math.round((state.studySeconds.quimica / totalStudySec) * 100) : 50;
+  const totalStudySec =
+    (state.studySeconds.matematica ?? 0) + state.studySeconds.quimica + state.studySeconds.fisica;
 
   // Ranking real de melhores e piores assuntos + distribuição de domínio
   const subjectIntelligence = useMemo(() => {
@@ -630,6 +651,7 @@ export function CorrelationsDashboardView({
               {(
                 [
                   { id: 'all', label: 'Todas' },
+                  { id: 'matematica', label: 'Matemática' },
                   { id: 'quimica', label: 'Química' },
                   { id: 'fisica', label: 'Física' },
                 ] as const
@@ -640,9 +662,11 @@ export function CorrelationsDashboardView({
                   onClick={() => setDiscFilter(item.id)}
                   className={`min-h-9 rounded-md px-3 py-1.5 text-xs font-semibold transition cursor-pointer ${
                     discFilter === item.id
-                      ? item.id === 'fisica'
-                        ? 'bg-[var(--color-secondary)] text-white'
-                        : 'bg-[var(--color-primary)] text-white'
+                      ? item.id === 'matematica'
+                        ? 'bg-[var(--color-math)] text-white'
+                        : item.id === 'fisica'
+                          ? 'bg-[var(--color-secondary)] text-white'
+                          : 'bg-[var(--color-primary)] text-white'
                       : 'text-[var(--color-text-secondary)] hover:text-[var(--color-text)]'
                   }`}
                 >
@@ -953,14 +977,18 @@ export function CorrelationsDashboardView({
                   Equilíbrio entre Trilhas, Questões, Vídeos, Fórmulas e Tabela 118.
                 </p>
               </div>
-              <div className="flex items-center gap-3 text-xs">
+              <div className="flex flex-wrap items-center gap-3 text-xs">
+                <span className="inline-flex items-center gap-1 text-[var(--color-math)] font-semibold">
+                  <span className="h-2.5 w-2.5 rounded-full bg-[var(--color-math)]" />
+                  Mat
+                </span>
                 <span className="inline-flex items-center gap-1 text-[var(--color-primary)] font-semibold">
                   <span className="h-2.5 w-2.5 rounded-full bg-[var(--color-primary)]" />
-                  Química
+                  Quím
                 </span>
                 <span className="inline-flex items-center gap-1 text-[var(--color-secondary)] font-semibold">
                   <span className="h-2.5 w-2.5 rounded-full bg-[var(--color-secondary)]" />
-                  Física
+                  Fís
                 </span>
               </div>
             </div>
@@ -1032,7 +1060,17 @@ export function CorrelationsDashboardView({
                         );
                       })}
 
-                      {discFilter !== 'fisica' && (
+                      {(discFilter === 'all' || discFilter === 'matematica') && (
+                        <polygon
+                          points={polygonPoints(radarData.matematica)}
+                          fill="#7C3AED"
+                          fillOpacity="0.16"
+                          stroke="#5B21B6"
+                          strokeWidth="2.2"
+                        />
+                      )}
+
+                      {(discFilter === 'all' || discFilter === 'quimica') && (
                         <polygon
                           points={polygonPoints(radarData.quimica)}
                           fill="#0D9488"
@@ -1042,7 +1080,7 @@ export function CorrelationsDashboardView({
                         />
                       )}
 
-                      {discFilter !== 'quimica' && (
+                      {(discFilter === 'all' || discFilter === 'fisica') && (
                         <polygon
                           points={polygonPoints(radarData.fisica)}
                           fill="#2563EB"
@@ -1058,17 +1096,23 @@ export function CorrelationsDashboardView({
             </div>
           </div>
 
-          <div className="surface-inset grid grid-cols-3 gap-2 p-3 text-center text-xs">
+          <div className="surface-inset grid grid-cols-2 gap-2 sm:grid-cols-4 p-3 text-center text-xs">
             <div>
-              <p className="text-[var(--color-text-muted)]">Tempo Química</p>
-              <p className="font-mono font-bold text-[var(--color-primary)] tabular-nums">
-                {formatDurationShort(state.studySeconds.quimica)} ({chemTimePct}%)
+              <p className="text-[var(--color-text-muted)]">Tempo Mat</p>
+              <p className="font-mono font-bold text-[var(--color-math)] tabular-nums">
+                {formatDurationShort(state.studySeconds.matematica ?? 0)}
               </p>
             </div>
             <div>
-              <p className="text-[var(--color-text-muted)]">Tempo Física</p>
+              <p className="text-[var(--color-text-muted)]">Tempo Quím</p>
+              <p className="font-mono font-bold text-[var(--color-primary)] tabular-nums">
+                {formatDurationShort(state.studySeconds.quimica)}
+              </p>
+            </div>
+            <div>
+              <p className="text-[var(--color-text-muted)]">Tempo Fís</p>
               <p className="font-mono font-bold text-[var(--color-secondary)] tabular-nums">
-                {formatDurationShort(state.studySeconds.fisica)} ({100 - chemTimePct}%)
+                {formatDurationShort(state.studySeconds.fisica)}
               </p>
             </div>
             <div>
@@ -1089,7 +1133,7 @@ export function CorrelationsDashboardView({
               Evolução por Etapa: Diagnóstico Inicial × Desempenho Atual e Recursos
             </h3>
             <p className="text-xs text-[var(--color-text-muted)]">
-              Passe o cursor ou clique em uma etapa (Q1–Q8 / F1–F9) para inspecionar vídeoaulas, fórmulas favoritadas e abrir o conteúdo.
+              Passe o cursor ou clique em uma etapa (M1–M5 / Q1–Q8 / F1–F9) para inspecionar vídeoaulas, fórmulas favoritadas e abrir o conteúdo.
             </p>
           </div>
           <div className="flex flex-wrap items-center gap-3 text-xs text-[var(--color-text-secondary)]">
@@ -1098,12 +1142,16 @@ export function CorrelationsDashboardView({
               Diagnóstico
             </span>
             <span className="inline-flex items-center gap-1.5">
+              <span className="h-2.5 w-2.5 rounded-sm bg-[var(--color-math)]" />
+              Matemática
+            </span>
+            <span className="inline-flex items-center gap-1.5">
               <span className="h-2.5 w-2.5 rounded-sm bg-[var(--color-primary)]" />
-              Desempenho Química
+              Química
             </span>
             <span className="inline-flex items-center gap-1.5">
               <span className="h-2.5 w-2.5 rounded-sm bg-[var(--color-secondary)]" />
-              Desempenho Física
+              Física
             </span>
           </div>
         </div>
@@ -1142,7 +1190,12 @@ export function CorrelationsDashboardView({
                   st.currentPerformancePct !== null
                     ? Math.max(4, (st.currentPerformancePct / 100) * 135)
                     : 0;
-                const perfColor = st.discipline === 'quimica' ? '#0D9488' : '#2563EB';
+                const perfColor =
+                  st.discipline === 'matematica'
+                    ? '#7C3AED'
+                    : st.discipline === 'quimica'
+                      ? '#0D9488'
+                      : '#2563EB';
                 const isSelected = hoveredStageKey === st.key;
 
                 return (
@@ -1367,7 +1420,12 @@ export function CorrelationsDashboardView({
                   <div className="min-w-0">
                     <p className="font-semibold text-[var(--color-text)] truncate">{s.subtopicTitle}</p>
                     <p className="text-[var(--color-text-muted)]">
-                      {s.discipline === 'quimica' ? 'Química' : 'Física'} · Etapa {s.stageNumber}
+                      {s.discipline === 'matematica'
+                        ? 'Matemática'
+                        : s.discipline === 'quimica'
+                          ? 'Química'
+                          : 'Física'}{' '}
+                      · {s.discipline === 'matematica' ? `Módulo ${s.stageNumber}` : `Etapa ${s.stageNumber}`}
                     </p>
                   </div>
                   <span className="font-mono font-bold text-[var(--color-success)] tabular-nums shrink-0">
@@ -1397,7 +1455,12 @@ export function CorrelationsDashboardView({
                   <div className="min-w-0">
                     <p className="font-semibold text-[var(--color-text)] truncate">{s.subtopicTitle}</p>
                     <p className="text-[var(--color-text-muted)]">
-                      {s.discipline === 'quimica' ? 'Química' : 'Física'} · Etapa {s.stageNumber} ·{' '}
+                      {s.discipline === 'matematica'
+                        ? 'Matemática'
+                        : s.discipline === 'quimica'
+                          ? 'Química'
+                          : 'Física'}{' '}
+                      · {s.discipline === 'matematica' ? `Módulo ${s.stageNumber}` : `Etapa ${s.stageNumber}`} ·{' '}
                       {s.wrongCount} erro(s)
                     </p>
                   </div>
@@ -1470,6 +1533,20 @@ export function CorrelationsDashboardView({
       {/* Atalhos de Cobertura por Aba */}
       <section className="surface-card p-5">
         <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-6 text-xs">
+          <button
+            type="button"
+            onClick={() => onNavigate('mathematics')}
+            className="surface-inset p-3 text-left hover:border-[var(--color-math-border)] transition cursor-pointer"
+          >
+            <div className="flex items-center gap-1.5 font-semibold text-[var(--color-math)]">
+              <Calculator className="h-4 w-4" aria-hidden="true" />
+              <span>Matemática</span>
+            </div>
+            <p className="mt-1 font-mono text-sm font-bold text-[var(--color-text)] tabular-nums">
+              {Object.values(state.mathStages).filter((s) => s.completed).length}/5 módulos
+            </p>
+          </button>
+
           <button
             type="button"
             onClick={() => onNavigate('chemistry')}

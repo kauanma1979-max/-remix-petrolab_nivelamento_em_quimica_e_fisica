@@ -3,12 +3,14 @@ import {
   AlertTriangle,
   ArrowRight,
   BookOpen,
+  Calculator,
   CheckCircle2,
   ChevronDown,
   ChevronRight,
   Compass,
   ExternalLink,
   FlaskConical,
+  GitBranch,
   HelpCircle,
   Images,
   Lock,
@@ -26,6 +28,7 @@ import {
 } from 'lucide-react';
 import { CHEMISTRY_TRACK } from '../data/chemistryTrack';
 import { FORMULA_LIBRARY } from '../data/formulas';
+import { MATH_TRACK } from '../data/mathTrack';
 import { getMapsForStage } from '../data/pdfMaps';
 import { PHYSICS_TRACK } from '../data/physicsTrack';
 import { ALL_QUESTIONS } from '../data/questionBank';
@@ -59,14 +62,16 @@ export function KnowledgeAtlasView({
   const [statusFilter, setStatusFilter] = useState<StatusFilter>('all');
   const [search, setSearch] = useState('');
   const [zoom, setZoom] = useState<number>(1);
+  const [expandedMath, setExpandedMath] = useState<boolean>(true);
   const [expandedChem, setExpandedChem] = useState<boolean>(true);
   const [expandedPhys, setExpandedPhys] = useState<boolean>(true);
   const [expandedStages, setExpandedStages] = useState<Record<string, boolean>>({
+    'matematica-1': true,
     'quimica-1': true,
     'fisica-1': true,
   });
   const [selected, setSelected] = useState<SelectedNode>({
-    discipline: 'quimica',
+    discipline: 'matematica',
     stageNumber: 1,
   });
   const [lightboxIdx, setLightboxIdx] = useState<number | null>(null);
@@ -83,7 +88,12 @@ export function KnowledgeAtlasView({
 
   const allStages = useMemo(() => {
     const mapStage = (stage: StageContent) => {
-      const progMap = stage.discipline === 'quimica' ? state.chemistryStages : state.physicsStages;
+      const progMap =
+        stage.discipline === 'matematica'
+          ? state.mathStages
+          : stage.discipline === 'quimica'
+            ? state.chemistryStages
+            : state.physicsStages;
       const prog = progMap[stage.stageNumber];
       const unlocked = prog?.unlocked ?? stage.stageNumber === 1;
       const completed = prog?.completed ?? false;
@@ -126,7 +136,7 @@ export function KnowledgeAtlasView({
       return {
         stage,
         key: `${stage.discipline}-${stage.stageNumber}`,
-        code: `${stage.discipline === 'quimica' ? 'Q' : 'F'}${stage.stageNumber}`,
+        code: `${stage.discipline === 'matematica' ? 'M' : stage.discipline === 'quimica' ? 'Q' : 'F'}${stage.stageNumber}`,
         unlocked,
         completed,
         hasReview,
@@ -143,6 +153,7 @@ export function KnowledgeAtlasView({
     };
 
     return {
+      matematica: MATH_TRACK.map(mapStage),
       quimica: CHEMISTRY_TRACK.map(mapStage),
       fisica: PHYSICS_TRACK.map(mapStage),
     };
@@ -166,21 +177,32 @@ export function KnowledgeAtlasView({
     return true;
   };
 
+  const visibleMath = useMemo(
+    () => (discFilter === 'all' || discFilter === 'matematica' ? allStages.matematica.filter(filterMatches) : []),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [allStages.matematica, discFilter, statusFilter, search]
+  );
+
   const visibleChem = useMemo(
-    () => (discFilter === 'fisica' ? [] : allStages.quimica.filter(filterMatches)),
+    () => (discFilter === 'all' || discFilter === 'quimica' ? allStages.quimica.filter(filterMatches) : []),
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [allStages.quimica, discFilter, statusFilter, search]
   );
 
   const visiblePhys = useMemo(
-    () => (discFilter === 'quimica' ? [] : allStages.fisica.filter(filterMatches)),
+    () => (discFilter === 'all' || discFilter === 'fisica' ? allStages.fisica.filter(filterMatches) : []),
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [allStages.fisica, discFilter, statusFilter, search]
   );
 
   const selectedStageItem = useMemo(() => {
-    const list = selected.discipline === 'quimica' ? allStages.quimica : allStages.fisica;
-    return list.find((s) => s.stage.stageNumber === selected.stageNumber) ?? allStages.quimica[0];
+    const list =
+      selected.discipline === 'matematica'
+        ? allStages.matematica
+        : selected.discipline === 'quimica'
+          ? allStages.quimica
+          : allStages.fisica;
+    return list.find((s) => s.stage.stageNumber === selected.stageNumber) ?? allStages.matematica[0];
   }, [allStages, selected]);
 
   const selectedSubtopicItem = useMemo(() => {
@@ -209,9 +231,10 @@ export function KnowledgeAtlasView({
 
   const expandAll = () => {
     const next: Record<string, boolean> = {};
-    [...allStages.quimica, ...allStages.fisica].forEach((s) => {
+    [...allStages.matematica, ...allStages.quimica, ...allStages.fisica].forEach((s) => {
       next[s.key] = true;
     });
+    setExpandedMath(true);
     setExpandedChem(true);
     setExpandedPhys(true);
     setExpandedStages(next);
@@ -247,9 +270,11 @@ export function KnowledgeAtlasView({
   };
 
   const totalCompleted =
+    allStages.matematica.filter((s) => s.completed).length +
     allStages.quimica.filter((s) => s.completed).length +
     allStages.fisica.filter((s) => s.completed).length;
   const totalReview =
+    allStages.matematica.filter((s) => s.hasReview).length +
     allStages.quimica.filter((s) => s.hasReview).length +
     allStages.fisica.filter((s) => s.hasReview).length;
 
@@ -267,14 +292,14 @@ export function KnowledgeAtlasView({
               Atlas Interativo de Conhecimento
             </h1>
             <p className="mt-1 text-sm text-[var(--color-text-muted)]">
-              Explore a hierarquia completa <strong>Disciplina → Etapa → Subtópico → Recursos do PDF</strong>, filtre por status e clique em qualquer nó para abrir o inspetor lateral.
+              Explore a hierarquia completa <strong>Base Matemática → Química → Física → Ponte dos Editais</strong>, filtre por status e clique em qualquer nó para abrir o inspetor lateral.
             </p>
           </div>
 
           <div className="flex flex-wrap items-center gap-2 text-xs">
             <div className="surface-inset px-3 py-2 font-mono tabular-nums">
               <span className="text-[var(--color-text-muted)]">Domínio: </span>
-              <strong className="text-[var(--color-success)]">{totalCompleted}/17 etapas</strong>
+              <strong className="text-[var(--color-success)]">{totalCompleted}/22 etapas</strong>
             </div>
             <div className="surface-inset px-3 py-2 font-mono tabular-nums">
               <span className="text-[var(--color-text-muted)]">Em revisão: </span>
@@ -303,9 +328,10 @@ export function KnowledgeAtlasView({
           <div className="flex flex-wrap items-center gap-1.5 lg:col-span-4">
             {(
               [
-                { id: 'all', label: 'Todas (17)' },
-                { id: 'quimica', label: 'Química (8)' },
-                { id: 'fisica', label: 'Física (9)' },
+                { id: 'all', label: 'Todas (22)' },
+                { id: 'matematica', label: 'Mat (5)' },
+                { id: 'quimica', label: 'Quím (8)' },
+                { id: 'fisica', label: 'Fís (9)' },
               ] as const
             ).map((d) => (
               <button
@@ -314,11 +340,13 @@ export function KnowledgeAtlasView({
                 onClick={() => setDiscFilter(d.id)}
                 className={`min-h-10 rounded-lg border px-3 py-1.5 text-xs font-semibold transition cursor-pointer ${
                   discFilter === d.id
-                    ? d.id === 'fisica'
-                      ? 'border-[var(--color-secondary)] bg-[var(--color-secondary)] text-white'
-                      : d.id === 'quimica'
-                        ? 'border-[var(--color-primary)] bg-[var(--color-primary)] text-white'
-                        : 'border-[var(--color-sidebar-bg)] bg-[var(--color-sidebar-bg)] text-white'
+                    ? d.id === 'matematica'
+                      ? 'border-[var(--color-math)] bg-[var(--color-math)] text-white'
+                      : d.id === 'fisica'
+                        ? 'border-[var(--color-secondary)] bg-[var(--color-secondary)] text-white'
+                        : d.id === 'quimica'
+                          ? 'border-[var(--color-primary)] bg-[var(--color-primary)] text-white'
+                          : 'border-[var(--color-sidebar-bg)] bg-[var(--color-sidebar-bg)] text-white'
                     : 'border-[var(--color-border-strong)] bg-[var(--color-surface)] text-[var(--color-text-secondary)] hover:bg-[var(--color-surface-muted)]'
                 }`}
               >
@@ -468,15 +496,15 @@ export function KnowledgeAtlasView({
                 <img src="/icon.svg" alt="" className="h-7 w-7 rounded-md shrink-0" />
                 <div>
                   <p className="font-display text-sm font-bold leading-tight">
-                    Núcleo Científico PetroLab · CESGRANRIO
+                    Núcleo Científico PetroLab · Petrobras &amp; Transpetro
                   </p>
                   <p className="text-xs text-slate-300 tabular-nums">
-                    17 Etapas · {Object.keys(state.subtopicStats).length} Subtópicos · 81 Mapas do PDF
+                    22 Etapas (M1–M5, Q1–Q8, F1–F9) · {Object.keys(state.subtopicStats).length} Subtópicos · 81 Mapas do PDF
                   </p>
                 </div>
               </div>
 
-              {visibleChem.length === 0 && visiblePhys.length === 0 ? (
+              {visibleMath.length === 0 && visibleChem.length === 0 && visiblePhys.length === 0 ? (
                 <div className="surface-card p-8 text-center">
                   <p className="font-semibold text-[var(--color-text)]">
                     Nenhuma etapa encontrada para o filtro atual.
@@ -487,6 +515,58 @@ export function KnowledgeAtlasView({
                 </div>
               ) : (
                 <div className="space-y-6 pl-2 sm:pl-5 border-l-2 border-[var(--color-border-strong)]">
+                  {/* RAMO MATEMÁTICA BÁSICA */}
+                  {visibleMath.length > 0 && (
+                    <div className="space-y-3">
+                      <button
+                        type="button"
+                        onClick={() => setExpandedMath((e) => !e)}
+                        className="inline-flex items-center gap-2.5 rounded-xl border border-[var(--color-math-border)] bg-[var(--color-math-soft)] px-4 py-2.5 text-left transition hover:border-[var(--color-math)] cursor-pointer"
+                      >
+                        {expandedMath ? (
+                          <ChevronDown className="h-4 w-4 text-[var(--color-math)]" />
+                        ) : (
+                          <ChevronRight className="h-4 w-4 text-[var(--color-math)]" />
+                        )}
+                        <Calculator className="h-4.5 w-4.5 text-[var(--color-math)]" aria-hidden="true" />
+                        <span className="font-display text-sm font-bold text-[var(--color-math)]">
+                          Base Recomendada: Matemática Básica ({visibleMath.length}/5)
+                        </span>
+                      </button>
+
+                      {expandedMath && (
+                        <div className="space-y-3 pl-3 sm:pl-6 border-l-2 border-[var(--color-math-border)]">
+                          {visibleMath.map((item) => (
+                            <AtlasStageBranch
+                              key={item.key}
+                              item={item}
+                              isExpanded={Boolean(expandedStages[item.key] || search.trim())}
+                              isSelected={
+                                selected.discipline === item.stage.discipline &&
+                                selected.stageNumber === item.stage.stageNumber
+                              }
+                              selectedSubtopicId={selected.subtopicId}
+                              onToggleExpand={() => toggleStageExpand(item.key)}
+                              onSelectStage={() =>
+                                setSelected({
+                                  discipline: item.stage.discipline,
+                                  stageNumber: item.stage.stageNumber,
+                                })
+                              }
+                              onSelectSubtopic={(subId) =>
+                                setSelected({
+                                  discipline: item.stage.discipline,
+                                  stageNumber: item.stage.stageNumber,
+                                  subtopicId: subId,
+                                })
+                              }
+                            />
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                  )}
+
                   {/* RAMO QUÍMICA */}
                   {visibleChem.length > 0 && (
                     <div className="space-y-3">
@@ -590,6 +670,20 @@ export function KnowledgeAtlasView({
                       )}
                     </div>
                   )}
+
+                  {/* RAMO PONTE & PRÓXIMA ETAPA */}
+                  <div className="pt-2">
+                    <button
+                      type="button"
+                      onClick={() => onNavigate('exam-bridge')}
+                      className="inline-flex items-center gap-2.5 rounded-xl border border-[var(--color-cyan-border)] bg-[var(--color-cyan-soft)] px-4 py-2.5 text-left transition hover:border-[var(--color-cyan)] cursor-pointer"
+                    >
+                      <GitBranch className="h-4.5 w-4.5 text-[var(--color-cyan-text)]" aria-hidden="true" />
+                      <span className="font-display text-sm font-bold text-[var(--color-cyan-text)]">
+                        Ponte Industrial, Matriz dos Editais &amp; Próxima etapa: Matemática do edital →
+                      </span>
+                    </button>
+                  </div>
                 </div>
               )}
             </div>
@@ -602,12 +696,19 @@ export function KnowledgeAtlasView({
             <div>
               <p
                 className={`text-xs font-bold ${
-                  selectedStageItem.stage.discipline === 'quimica'
-                    ? 'text-[var(--color-primary)]'
-                    : 'text-[var(--color-secondary)]'
+                  selectedStageItem.stage.discipline === 'matematica'
+                    ? 'text-[var(--color-math)]'
+                    : selectedStageItem.stage.discipline === 'quimica'
+                      ? 'text-[var(--color-primary)]'
+                      : 'text-[var(--color-secondary)]'
                 }`}
               >
-                {selectedStageItem.stage.discipline === 'quimica' ? 'Química' : 'Física'} · Etapa{' '}
+                {selectedStageItem.stage.discipline === 'matematica'
+                  ? 'Matemática Básica'
+                  : selectedStageItem.stage.discipline === 'quimica'
+                    ? 'Química'
+                    : 'Física'}{' '}
+                · {selectedStageItem.stage.discipline === 'matematica' ? 'Módulo' : 'Etapa'}{' '}
                 {selectedStageItem.stage.stageNumber} · {selectedStageItem.stage.pdfPages}
               </p>
               <h2 className="type-section-title mt-0.5">{selectedStageItem.stage.title}</h2>
@@ -806,37 +907,33 @@ export function KnowledgeAtlasView({
             )}
           </div>
 
-          {/* Ação Principal respeitando bloqueio pedagógico */}
+          {/* Ação Principal (não bloqueante) */}
           <div className="border-t border-[var(--color-border)] pt-3 space-y-2">
-            {selectedStageItem.unlocked ? (
-              <button
-                type="button"
-                onClick={() =>
-                  onOpenStage(
-                    selectedStageItem.stage.discipline,
-                    selectedStageItem.stage.stageNumber
-                  )
-                }
-                className={
-                  selectedStageItem.stage.discipline === 'quimica'
+            <button
+              type="button"
+              onClick={() =>
+                onOpenStage(
+                  selectedStageItem.stage.discipline,
+                  selectedStageItem.stage.stageNumber
+                )
+              }
+              className={
+                selectedStageItem.stage.discipline === 'matematica'
+                  ? 'btn-math w-full'
+                  : selectedStageItem.stage.discipline === 'quimica'
                     ? 'btn-primary w-full'
                     : 'btn-physics w-full'
-                }
-              >
-                <span>
-                  {selectedStageItem.completed ? 'Revisar etapa na Trilha' : 'Estudar esta etapa agora'}
-                </span>
-                <ArrowRight className="h-4 w-4" aria-hidden="true" />
-              </button>
-            ) : (
-              <div className="rounded-lg border border-[var(--color-border)] bg-[var(--color-surface-muted)] p-3 text-xs text-[var(--color-text-muted)] flex items-start gap-2">
-                <Lock className="h-4 w-4 shrink-0 mt-0.5" aria-hidden="true" />
-                <span>
-                  Etapa bloqueada pela regra de nivelamento: conclua a Etapa{' '}
-                  {selectedStageItem.stage.stageNumber - 1} com ≥ 80% e autoexplicação para liberar.
-                </span>
-              </div>
-            )}
+              }
+            >
+              <span>
+                {selectedStageItem.completed
+                  ? 'Revisar na Trilha'
+                  : selectedStageItem.unlocked
+                    ? 'Estudar agora'
+                    : 'Abrir para estudo livre'}
+              </span>
+              <ArrowRight className="h-4 w-4" aria-hidden="true" />
+            </button>
 
             <button
               type="button"
@@ -900,6 +997,7 @@ function AtlasStageBranch({
   onSelectStage,
   onSelectSubtopic,
 }: AtlasStageBranchProps) {
+  const isMath = item.stage.discipline === 'matematica';
   const isChem = item.stage.discipline === 'quimica';
 
   return (
@@ -907,9 +1005,11 @@ function AtlasStageBranch({
       <div
         className={`flex flex-wrap items-center justify-between gap-2 rounded-xl border p-3 transition ${
           isSelected && !selectedSubtopicId
-            ? isChem
-              ? 'border-[var(--color-primary)] bg-[var(--color-primary-soft)] ring-1 ring-[var(--color-primary)]'
-              : 'border-[var(--color-secondary)] bg-[var(--color-secondary-soft)] ring-1 ring-[var(--color-secondary)]'
+            ? isMath
+              ? 'border-[var(--color-math)] bg-[var(--color-math-soft)] ring-1 ring-[var(--color-math)]'
+              : isChem
+                ? 'border-[var(--color-primary)] bg-[var(--color-primary-soft)] ring-1 ring-[var(--color-primary)]'
+                : 'border-[var(--color-secondary)] bg-[var(--color-secondary-soft)] ring-1 ring-[var(--color-secondary)]'
             : item.completed
               ? 'border-[var(--color-success-border)] bg-[var(--color-surface)]'
               : item.unlocked
@@ -939,7 +1039,11 @@ function AtlasStageBranch({
             ) : item.unlocked ? (
               <Unlock
                 className={`h-4.5 w-4.5 shrink-0 ${
-                  isChem ? 'text-[var(--color-primary)]' : 'text-[var(--color-secondary-vivid)]'
+                  isMath
+                    ? 'text-[var(--color-math)]'
+                    : isChem
+                      ? 'text-[var(--color-primary)]'
+                      : 'text-[var(--color-secondary-vivid)]'
                 }`}
                 aria-hidden="true"
               />
@@ -951,7 +1055,11 @@ function AtlasStageBranch({
               <div className="flex flex-wrap items-center gap-1.5">
                 <span
                   className={`font-mono text-xs font-bold ${
-                    isChem ? 'text-[var(--color-primary)]' : 'text-[var(--color-secondary)]'
+                    isMath
+                      ? 'text-[var(--color-math)]'
+                      : isChem
+                        ? 'text-[var(--color-primary)]'
+                        : 'text-[var(--color-secondary)]'
                   }`}
                 >
                   {item.code}

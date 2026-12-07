@@ -74,13 +74,20 @@ export function FormulasView({ favoriteFormulaIds, onToggleFavorite }: FormulasV
           <button
             type="button"
             onClick={() => setDiscFilter('all')}
-            className={`min-h-11 rounded-lg border px-3.5 py-2 text-xs font-semibold transition cursor-pointer ${
+            className={`min-h-11 rounded-lg border px-3.5 py-2 text-xs font-semibold transition cursor-pointer whitespace-nowrap shrink-0 ${
               discFilter === 'all'
                 ? 'border-[var(--color-text)] bg-[var(--color-text)] text-white'
                 : 'border-[var(--color-border-strong)] bg-[var(--color-surface)] text-[var(--color-text-secondary)] hover:bg-[var(--color-surface-muted)]'
             }`}
           >
             Todas
+          </button>
+          <button
+            type="button"
+            onClick={() => setDiscFilter('matematica')}
+            className={discFilter === 'matematica' ? 'btn-math' : 'btn-secondary !min-h-11'}
+          >
+            Matemática
           </button>
           <button
             type="button"
@@ -100,7 +107,7 @@ export function FormulasView({ favoriteFormulaIds, onToggleFavorite }: FormulasV
             type="button"
             onClick={() => setOnlyFavorites((v) => !v)}
             aria-pressed={onlyFavorites}
-            className={`inline-flex min-h-11 items-center gap-1.5 rounded-lg border px-3.5 py-2 text-xs font-semibold transition cursor-pointer ${
+            className={`inline-flex min-h-11 items-center gap-1.5 rounded-lg border px-3.5 py-2 text-xs font-semibold transition cursor-pointer whitespace-nowrap shrink-0 ${
               onlyFavorites
                 ? 'border-[var(--color-warning-border)] bg-[var(--color-warning-soft)] text-[var(--color-warning-text)]'
                 : 'border-[var(--color-border-strong)] bg-[var(--color-surface)] text-[var(--color-text-secondary)] hover:bg-[var(--color-surface-muted)]'
@@ -134,6 +141,7 @@ export function FormulasView({ favoriteFormulaIds, onToggleFavorite }: FormulasV
         <div className="grid grid-cols-1 gap-5 lg:grid-cols-2">
           {filtered.map((item) => {
             const isFav = favoriteFormulaIds.includes(item.id);
+            const isMath = item.discipline === 'matematica';
             const isChem = item.discipline === 'quimica';
             const chosenQuick = quickAnswers[item.id];
 
@@ -141,13 +149,22 @@ export function FormulasView({ favoriteFormulaIds, onToggleFavorite }: FormulasV
               <article key={item.id} className="surface-card p-5 sm:p-6 space-y-4">
                 <div className="flex items-start justify-between gap-3">
                   <div>
-                    <p
-                      className={`text-xs font-semibold ${
-                        isChem ? 'text-[var(--color-primary)]' : 'text-[var(--color-secondary)]'
-                      }`}
-                    >
-                      {isChem ? 'Química' : 'Física'} · Etapa {item.stageNumber} · {item.pdfReference}
-                    </p>
+                    <div className="meta-inline">
+                      <span
+                        className={`font-semibold ${
+                          isMath
+                            ? 'text-[var(--color-math)]'
+                            : isChem
+                              ? 'text-[var(--color-primary)]'
+                              : 'text-[var(--color-secondary)]'
+                        }`}
+                      >
+                        {isMath ? 'Matemática Básica' : isChem ? 'Química' : 'Física'} ·{' '}
+                        {isMath ? `Módulo ${item.stageNumber}` : `Etapa ${item.stageNumber}`}
+                      </span>
+                      <span aria-hidden="true">·</span>
+                      <span className="font-mono tabular-nums">{item.pdfReference}</span>
+                    </div>
                     <h3 className="mt-0.5 font-display text-lg font-bold text-[var(--color-text)]">
                       {item.title}
                     </h3>
@@ -188,7 +205,7 @@ export function FormulasView({ favoriteFormulaIds, onToggleFavorite }: FormulasV
                   </p>
                 </div>
 
-                <div className="surface-inset p-3.5 text-sm space-y-2">
+                <div className="surface-section p-4 text-sm space-y-2.5">
                   <p className="type-eyebrow text-[var(--color-text-muted)]">Exemplo resolvido</p>
                   <p className="text-[var(--color-text-secondary)] leading-relaxed">
                     <ScienceText text={item.solvedExample.statement} />
@@ -196,7 +213,7 @@ export function FormulasView({ favoriteFormulaIds, onToggleFavorite }: FormulasV
                   <ol className="space-y-1 text-[var(--color-text-secondary)] border-t border-[var(--color-border)] pt-2">
                     {item.solvedExample.steps.map((st, idx) => (
                       <li key={idx} className="flex items-start gap-2">
-                        <span className="font-mono text-xs font-bold text-[var(--color-text-muted)] mt-0.5">
+                        <span className="font-mono text-xs font-bold text-[var(--color-text-muted)] mt-0.5 tabular-nums">
                           {idx + 1}.
                         </span>
                         <span>
@@ -205,7 +222,7 @@ export function FormulasView({ favoriteFormulaIds, onToggleFavorite }: FormulasV
                       </li>
                     ))}
                   </ol>
-                  <div className="rounded-lg border border-[var(--color-border)] bg-[var(--color-surface)] px-3 py-2 font-mono text-xs sm:text-sm font-semibold text-[var(--color-text)]">
+                  <div className="border-t border-[var(--color-border)] pt-2 font-mono text-xs sm:text-sm font-semibold text-[var(--color-text)]">
                     Resultado: <ScienceText text={item.solvedExample.result} />
                   </div>
                 </div>
@@ -269,7 +286,7 @@ export function FormulasView({ favoriteFormulaIds, onToggleFavorite }: FormulasV
                     })}
                   </div>
                   {chosenQuick !== undefined && (
-                    <p className="surface-inset mt-2.5 p-3 text-xs text-[var(--color-text-secondary)]">
+                    <p className="surface-section mt-2.5 p-3 text-xs text-[var(--color-text-secondary)]">
                       <ScienceText text={item.quickQuestion.explanation} />
                     </p>
                   )}

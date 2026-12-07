@@ -1,10 +1,12 @@
-export type Discipline = 'quimica' | 'fisica';
+export type Discipline = 'matematica' | 'quimica' | 'fisica';
 
 export type TabId =
   | 'dashboard'
-  | 'atlas'
+  | 'mathematics'
   | 'chemistry'
   | 'physics'
+  | 'exam-bridge'
+  | 'atlas'
   | 'periodic-table'
   | 'lab'
   | 'questions'
@@ -17,6 +19,16 @@ export type TabId =
 export type QuestionLevel = 'basico' | 'intermediario' | 'avancado' | 'cesgranrio';
 
 export type MasteryStatus = 'nao_iniciado' | 'em_aprendizado' | 'em_revisao' | 'dominado';
+
+export type PriorityLevel = 'essencial' | 'importante' | 'complementar';
+
+export type ExamFocus = 'ambas' | 'operacao' | 'dutos';
+
+export type ExamClassificationOrigin =
+  | 'edital Petrobras 2023.2 — Ênfase 8'
+  | 'edital Transpetro 2026.3 — Ênfase 4'
+  | 'pré-requisito matemático/físico/químico'
+  | 'aplicação complementar';
 
 export interface OptionItem {
   letter: 'A' | 'B' | 'C' | 'D' | 'E';
@@ -39,6 +51,8 @@ export interface Question {
   trapWarning: string;
   conceptToReview: string;
   pdfReference?: string;
+  skill?: string;
+  sourceLabel?: string;
 }
 
 export interface WorkedExample {
@@ -60,6 +74,23 @@ export interface VisualModelConfig {
   caption: string;
 }
 
+export interface StageSubtopicMeta {
+  id: string;
+  title: string;
+  objective?: string;
+  prerequisite?: string;
+  priorityOperacao?: PriorityLevel;
+  priorityDutos?: PriorityLevel;
+  originOperacao?: ExamClassificationOrigin;
+  originDutos?: ExamClassificationOrigin;
+  depthNote?: string;
+  secondExplanation?: {
+    triggerHint: string;
+    explanation: string;
+    example: string;
+  };
+}
+
 export interface StageContent {
   id: string;
   discipline: Discipline;
@@ -69,7 +100,7 @@ export interface StageContent {
   whyNow: string;
   pdfPages: string;
   pdfComparisonNote: string;
-  subtopics: { id: string; title: string }[];
+  subtopics: StageSubtopicMeta[];
   // 10-step Intelligent Professor Methodology
   step1DiagnosticIntro: string;
   step2SimpleExplanation: string[];
@@ -84,6 +115,7 @@ export interface StageContent {
   step8ExamTraps: string[];
   step9PracticePrompt: string;
   step10SelfExplanationPrompt: string;
+  reviewChecklist?: string[];
 }
 
 export interface PeriodicElement {
@@ -93,9 +125,9 @@ export interface PeriodicElement {
   atomicMass: string;
   atomicMassNumeric: number | null;
   isEstimatedMass: boolean;
-  group: number | null; // 1-18, null for lanthanides/actinides in f-block display if needed, though IUPAC places them in group 3
-  gridCol: number; // 1-18 for standard 18-col table
-  gridRow: number; // 1-9 (rows 8 and 9 for La/Ac series)
+  group: number | null;
+  gridCol: number;
+  gridRow: number;
   period: number;
   block: 's' | 'p' | 'd' | 'f';
   category:
@@ -112,10 +144,10 @@ export interface PeriodicElement {
   electronConfiguration: string;
   shells: number[];
   standardState: 'solido' | 'liquido' | 'gasoso' | 'desconhecido';
-  electronegativity: number | null; // Pauling scale
-  atomicRadiusPm: number | null; // Empirical/calculated covalent or van der Waals / metallic reference in pm
-  ionizationEnergyEv: number | null; // First ionization energy in eV
-  electronAffinityEv: number | null; // Electron affinity in eV
+  electronegativity: number | null;
+  atomicRadiusPm: number | null;
+  ionizationEnergyEv: number | null;
+  electronAffinityEv: number | null;
   commonOxidationStates: string;
   industrialApplications: string;
   discoveryAndCuriosity: string;
@@ -145,6 +177,17 @@ export interface FormulaLibraryItem {
   pdfReference: string;
 }
 
+export type VideoStudyStatus = 'nao_iniciado' | 'em_andamento' | 'assistido';
+
+export type VideoTopicDifficulty = 'basico' | 'intermediario' | 'aplicado';
+
+export type VideoExamCorrespondence =
+  | 'Petrobras 2023.2 — Operação'
+  | 'Transpetro 2026.3 — Dutos e Terminais'
+  | 'Petrobras 2023.2 e Transpetro 2026.3'
+  | 'Fundamento de Matemática para Química e Física'
+  | 'Aplicação industrial complementar';
+
 export interface VideoResource {
   id: string;
   discipline: Discipline;
@@ -155,6 +198,24 @@ export interface VideoResource {
   url: string;
   linkType: 'video' | 'busca' | 'curso';
   description: string;
+}
+
+export interface VideoCatalogTopic {
+  id: string;
+  order: number;
+  discipline: Discipline;
+  moduleNumber: number;
+  moduleCode: 'M1' | 'M2' | 'M3' | 'M4' | 'M5';
+  moduleTitle: string;
+  subtopicGroup: string;
+  title: string;
+  description: string;
+  priority: PriorityLevel;
+  difficulty: VideoTopicDifficulty;
+  examCorrespondence: VideoExamCorrespondence;
+  pedagogicalRole: 'principal' | 'complementar';
+  youtubeQuery: string;
+  linkedVideoIds?: string[];
 }
 
 export interface AttemptRecord {
@@ -224,8 +285,18 @@ export interface LearningModeResult {
   elementSymbol: string;
 }
 
+export interface MathInitialDiagnosticState {
+  completed: boolean;
+  scorePercent: number | null;
+  recommendedModules: number[];
+  weakSkills: string[];
+  completedAt: string | null;
+}
+
 export interface StudentProgressState {
   profile: StudentProfile | null;
+  examFocus?: ExamFocus;
+  mathStages: Record<number, StageProgress>;
   chemistryStages: Record<number, StageProgress>;
   physicsStages: Record<number, StageProgress>;
   attempts: AttemptRecord[];
@@ -233,8 +304,12 @@ export interface StudentProgressState {
   subtopicStats: Record<string, SubtopicStats>;
   generatedQuestionIds: string[];
   watchedVideoIds: string[];
+  videoTopicStatuses?: Record<string, VideoStudyStatus>;
   favoriteFormulaIds: string[];
+  completedBridgeIds?: string[];
+  mathInitialDiagnostic?: MathInitialDiagnosticState;
   studySeconds: {
+    matematica: number;
     quimica: number;
     fisica: number;
   };
@@ -242,6 +317,24 @@ export interface StudentProgressState {
   lastRecommended: {
     discipline: Discipline;
     stageNumber: number;
+  };
+}
+
+export interface BridgeLesson {
+  id: string;
+  track: 'operacao' | 'dutos';
+  order: number;
+  title: string;
+  summary: string;
+  prerequisiteFoundations: string[];
+  originLabel: ExamClassificationOrigin;
+  keyPoints: string[];
+  practicalExample: string;
+  quickCheck: {
+    prompt: string;
+    options: string[];
+    correctIndex: number;
+    explanation: string;
   };
 }
 

@@ -12,11 +12,11 @@ export const CHEMISTRY_TRACK: StageContent[] = [
     pdfComparisonNote:
       'No PDF, Modelos Atômicos abre o Módulo 08 (p. 89), enquanto Separação de Misturas está detalhada em Operações Unitárias e Refino (p. 108–110) e Densidade no Módulo 03 (p. 53). Na trilha de nivelamento, reunimos matéria, misturas e introdução atômica logo na Etapa 1 para construir a base do zero.',
     subtopics: [
-      { id: 'q1-materia', title: 'Matéria e propriedades da matéria' },
-      { id: 'q1-estados', title: 'Estados físicos e mudanças de estado' },
-      { id: 'q1-substancias', title: 'Substâncias puras (simples e compostas)' },
-      { id: 'q1-misturas', title: 'Misturas homogêneas, heterogêneas e separação' },
-      { id: 'q1-atomos', title: 'Átomos e introdução aos modelos atômicos' },
+      { id: 'q1-materia', title: 'Matéria e propriedades da matéria', priorityOperacao: 'essencial', priorityDutos: 'importante', originOperacao: 'edital Petrobras 2023.2 — Ênfase 8', originDutos: 'pré-requisito matemático/físico/químico' },
+      { id: 'q1-estados', title: 'Estados físicos e mudanças de estado', priorityOperacao: 'essencial', priorityDutos: 'importante', originOperacao: 'edital Petrobras 2023.2 — Ênfase 8', originDutos: 'pré-requisito matemático/físico/químico' },
+      { id: 'q1-substancias', title: 'Substâncias puras (simples e compostas)', priorityOperacao: 'essencial', priorityDutos: 'complementar', originOperacao: 'edital Petrobras 2023.2 — Ênfase 8', originDutos: 'aplicação complementar' },
+      { id: 'q1-misturas', title: 'Misturas homogêneas, heterogêneas e separação', priorityOperacao: 'essencial', priorityDutos: 'complementar', originOperacao: 'edital Petrobras 2023.2 — Ênfase 8', originDutos: 'aplicação complementar' },
+      { id: 'q1-atomos', title: 'Átomos e introdução aos modelos atômicos', priorityOperacao: 'importante', priorityDutos: 'complementar', originOperacao: 'pré-requisito matemático/físico/químico', originDutos: 'aplicação complementar' },
     ],
     step1DiagnosticIntro:
       'Antes de começar a Etapa 1, responda às questões diagnósticas para verificar sua base sobre matéria, substâncias, misturas e a evolução histórica do átomo.',
@@ -101,11 +101,11 @@ export const CHEMISTRY_TRACK: StageContent[] = [
     pdfComparisonNote:
       'Alinhado diretamente com os Mapas 89 (partículas subatômicas) e 90 (Classificação Periódica dos Elementos), adicionando a prática guiada de distribuição eletrônica por subníveis (diagrama de Pauling) e isótopos/isóbaros/isótonos.',
     subtopics: [
-      { id: 'q2-particulas', title: 'Prótons, nêutrons e elétrons (Z e A)' },
-      { id: 'q2-isotopos', title: 'Isótopos, isóbaros, isótonos e íons' },
-      { id: 'q2-distribuicao', title: 'Distribuição eletrônica e camada de valência' },
-      { id: 'q2-tabela', title: 'Famílias, períodos e classificação (metais/ametais/gases nobres)' },
-      { id: 'q2-propriedades', title: 'Propriedades periódicas (raio, eletronegatividade e EI)' },
+      { id: 'q2-particulas', title: 'Prótons, nêutrons e elétrons (Z e A)', priorityOperacao: 'importante', priorityDutos: 'complementar', originOperacao: 'pré-requisito matemático/físico/químico', originDutos: 'aplicação complementar' },
+      { id: 'q2-isotopos', title: 'Isótopos, isóbaros, isótonos e íons', priorityOperacao: 'complementar', priorityDutos: 'complementar', originOperacao: 'aplicação complementar', originDutos: 'aplicação complementar', depthNote: 'Estude em nível funcional (diferenciar íons e reconhecer isótopos), sem gastar tempo em classificações extensas.' },
+      { id: 'q2-distribuicao', title: 'Distribuição eletrônica e camada de valência', priorityOperacao: 'complementar', priorityDutos: 'complementar', originOperacao: 'pré-requisito matemático/físico/químico', originDutos: 'aplicação complementar', depthNote: 'Foque apenas na camada de valência para entender a Tabela Periódica e ligações; evite distribuição avançada ou exceções.' },
+      { id: 'q2-tabela', title: 'Famílias, períodos e classificação (metais/ametais/gases nobres)', priorityOperacao: 'importante', priorityDutos: 'complementar', originOperacao: 'pré-requisito matemático/físico/químico', originDutos: 'aplicação complementar' },
+      { id: 'q2-propriedades', title: 'Propriedades periódicas (raio, eletronegatividade e EI)', priorityOperacao: 'complementar', priorityDutos: 'complementar', originOperacao: 'aplicação complementar', originDutos: 'aplicação complementar', depthNote: 'Priorize apenas a noção de eletronegatividade e tendência a formar cátions ou ânions.' },
     ],
     step1DiagnosticIntro:
       'Diagnóstico de Etapa 2: verifique se você já domina número atômico, massa e leitura básica da Tabela Periódica.',
@@ -117,9 +117,9 @@ export const CHEMISTRY_TRACK: StageContent[] = [
     ],
     step3TechnicalConcept: [
       'Número atômico (Z) = nº de prótons (p). Número de massa (A) = prótons + nêutrons (A = Z + N). Em átomo neutro: nº de elétrons (e⁻) = Z.',
-      'Isótopos: mesmo Z, diferente A (ex.: ¹²C e ¹⁴C). Isóbaros: mesmo A, diferente Z. Isótonos: mesmo N (nêutrons), diferente Z e A.',
-      'Distribuição eletrônica (Diagrama de Linus Pauling): ordem crescente de energia 1s² 2s² 2p⁶ 3s² 3p⁶ 4s² 3d¹⁰ 4p⁶... A camada de valência é a camada mais externa (maior número principal n).',
-      'Tendências periódicas (PDF p. 90): Raio atômico cresce de cima para baixo no grupo (mais camadas) e da direita para a esquerda no período (menor carga nuclear efetiva). Eletronegatividade e Energia de Ionização crescem de baixo para cima e da esquerda para a direita (excluindo gases nobres para eletronegatividade).',
+      'Isótopos possuem o mesmo Z e diferente A (ex.: ¹²C e ¹⁴C). Íons são átomos com carga elétrica líquida por perda (cátion) ou ganho (ânion) de elétrons.',
+      'Distribuição funcional em camadas/subníveis: o foco para o nivelamento é identificar quantos elétrons há na camada de valência (camada mais externa, ex.: ₁₁Na tem 2-8-1 → 1 elétron de valência), pois ela governa as ligações químicas.',
+      'Tendências periódicas úteis (PDF p. 90): metais (à esquerda/centro) tendem a perder elétrons formando cátions; ametais (à direita) têm maior eletronegatividade e tendem a ganhar ou compartilhar elétrons; gases nobres (Grupo 18) são estáveis.',
     ],
     step4WorkedExamples: [
       {
@@ -196,11 +196,11 @@ export const CHEMISTRY_TRACK: StageContent[] = [
     pdfComparisonNote:
       'O Mapa 91 do PDF apresenta ligação iônica, covalente e metálica com propriedades comparativas. A trilha aprofunda também Regra do Octeto, Polaridade, Geometria Molecular e Forças Intermoleculares.',
     subtopics: [
-      { id: 'q3-ionica', title: 'Ligação iônica e compostos cristalinos' },
-      { id: 'q3-covalente', title: 'Ligação covalente e regra do octeto' },
-      { id: 'q3-metalica', title: 'Ligação metálica e propriedades dos metais' },
-      { id: 'q3-geometria', title: 'Polaridade e geometria molecular' },
-      { id: 'q3-intermoleculares', title: 'Forças intermoleculares (London, dipolo-dipolo, ligação de H)' },
+      { id: 'q3-ionica', title: 'Ligação iônica e compostos cristalinos', priorityOperacao: 'essencial', priorityDutos: 'complementar', originOperacao: 'pré-requisito matemático/físico/químico', originDutos: 'aplicação complementar' },
+      { id: 'q3-covalente', title: 'Ligação covalente e regra do octeto', priorityOperacao: 'essencial', priorityDutos: 'complementar', originOperacao: 'pré-requisito matemático/físico/químico', originDutos: 'aplicação complementar' },
+      { id: 'q3-metalica', title: 'Ligação metálica e propriedades dos metais', priorityOperacao: 'importante', priorityDutos: 'complementar', originOperacao: 'pré-requisito matemático/físico/químico', originDutos: 'aplicação complementar' },
+      { id: 'q3-geometria', title: 'Polaridade e geometria molecular', priorityOperacao: 'complementar', priorityDutos: 'complementar', originOperacao: 'aplicação complementar', originDutos: 'aplicação complementar', depthNote: 'Aprofundamento complementar: entenda por que H₂O é polar e CO₂/hidrocarbonetos são apolares, sem memorizar exceções geométricas extensas.' },
+      { id: 'q3-intermoleculares', title: 'Forças intermoleculares (London, dipolo-dipolo, ligação de H)', priorityOperacao: 'complementar', priorityDutos: 'complementar', originOperacao: 'aplicação complementar', originDutos: 'aplicação complementar', depthNote: 'Foco apenas na relação com solubilidade (água vs óleo) e ponto de ebulição no refino, sem classificações exaustivas.' },
     ],
     step1DiagnosticIntro:
       'Diagnóstico da Etapa 3: verifique sua compreensão sobre elétrons de valência e formação de moléculas e cristais.',
@@ -211,9 +211,9 @@ export const CHEMISTRY_TRACK: StageContent[] = [
       'Na ligação METÁLICA, átomos de metais liberam elétrons de valência formando um "mar de elétrons" móveis em volta de cátions fixos — é por isso que o cobre e o aço conduzem eletricidade e podem ser moldados em chapas e fios.',
     ],
     step3TechnicalConcept: [
-      'Ligação iônica: transferência definitiva de elétrons entre espécies de alta diferença de eletronegatividade (ΔEN elevada, metal + ametal). Forma retículo cristalino iônico; sólidos não conduzem corrente elétrica, mas fundidos ou em solução aquosa conduzem (íons livres).',
-      'Ligação covalente: compartilhamento de 1, 2 ou 3 pares de elétrons (simples, dupla, tripla). Polaridade da ligação depende de ΔEN; polaridade da molécula depende do vetor momento dipolar resultante (μ), ligado à geometria molecular (VSEPR): linear (CO₂, apolar), angular (H₂O, polar), trigonal plana (BF₃, apolar), piramidal (NH₃, polar), tetraédrica (CH₄, apolar).',
-      'Forças intermoleculares (entre moléculas covalentes): Dipolo induzido / Dispersão de London (todas as moléculas, única em apolares como alcanos do petróleo), Dipolo-dipolo (moléculas polares sem H-F/O/N), Ligação de Hidrogênio (H ligado a F, O ou N — força muito intensa, explica o alto PE da água).',
+      'Ligação iônica: transferência definitiva de elétrons entre metal e ametal. Forma retículo cristalino iônico; sólidos não conduzem corrente elétrica, mas fundidos ou dissolvidos em água conduzem (íons livres).',
+      'Ligação covalente: compartilhamento de pares de elétrons entre ametais. Noções funcionais de polaridade: moléculas simétricas como CO₂ e CH₄ são apolares; moléculas assimétricas como H₂O são polares.',
+      'Forças intermoleculares (visão aplicada): interações entre moléculas covalentes explicam por que hidrocarbonetos apolares (forças de London) não se misturam com água polar (ligação de hidrogênio) e por que cadeias maiores têm maior ponto de ebulição.',
     ],
     step4WorkedExamples: [
       {
@@ -277,11 +277,11 @@ export const CHEMISTRY_TRACK: StageContent[] = [
     pdfComparisonNote:
       'Integra 6 mapas do Módulo 08 do PDF: Ácidos e Bases (p. 95), Sais e Óxidos (p. 96), Concentração em Massa/Volume (p. 99), Concentração em Quantidade de Matéria / Molaridade (p. 100), Soluções Aquosas (p. 104) e Dispersões (p. 105).',
     subtopics: [
-      { id: 'q4-acidos-bases', title: 'Ácidos, bases e escala de pH' },
-      { id: 'q4-sais-oxidos', title: 'Sais, óxidos e reações de neutralização' },
-      { id: 'q4-solucoes', title: 'Soluções aquosas, solubilidade e dispersões' },
-      { id: 'q4-concentracao', title: 'Concentração comum (g/L), porcentagens e molaridade (mol/L)' },
-      { id: 'q4-diluicao', title: 'Diluição de soluções' },
+      { id: 'q4-acidos-bases', title: 'Ácidos, bases e escala de pH', priorityOperacao: 'essencial', priorityDutos: 'complementar', originOperacao: 'edital Petrobras 2023.2 — Ênfase 8', originDutos: 'aplicação complementar' },
+      { id: 'q4-sais-oxidos', title: 'Sais, óxidos e reações de neutralização', priorityOperacao: 'essencial', priorityDutos: 'complementar', originOperacao: 'edital Petrobras 2023.2 — Ênfase 8', originDutos: 'aplicação complementar' },
+      { id: 'q4-solucoes', title: 'Soluções aquosas, solubilidade e dispersões', priorityOperacao: 'essencial', priorityDutos: 'importante', originOperacao: 'edital Petrobras 2023.2 — Ênfase 8', originDutos: 'aplicação complementar' },
+      { id: 'q4-concentracao', title: 'Concentração comum (g/L), porcentagens e molaridade (mol/L)', priorityOperacao: 'essencial', priorityDutos: 'importante', originOperacao: 'edital Petrobras 2023.2 — Ênfase 8', originDutos: 'pré-requisito matemático/físico/químico' },
+      { id: 'q4-diluicao', title: 'Diluição de soluções', priorityOperacao: 'essencial', priorityDutos: 'complementar', originOperacao: 'edital Petrobras 2023.2 — Ênfase 8', originDutos: 'aplicação complementar' },
     ],
     step1DiagnosticIntro:
       'Diagnóstico da Etapa 4: teste seu conhecimento sobre pH, funções inorgânicas e cálculos de concentração.',
@@ -381,10 +381,10 @@ export const CHEMISTRY_TRACK: StageContent[] = [
     pdfComparisonNote:
       'Baseado diretamente nos Mapas 101 (Transformações Químicas, evidências e Conservação da Massa) e 92 (Equação Balanceada).',
     subtopics: [
-      { id: 'q5-transformacoes', title: 'Reagentes, produtos e evidências de reação' },
-      { id: 'q5-classificacao', title: 'Classificação das reações (síntese, decomposição, simples e dupla troca)' },
-      { id: 'q5-lavoisier', title: 'Lei de conservação das massas (Lavoisier)' },
-      { id: 'q5-balanceamento', title: 'Balanceamento de equações químicas (tentativas)' },
+      { id: 'q5-transformacoes', title: 'Reagentes, produtos e evidências de reação', priorityOperacao: 'essencial', priorityDutos: 'complementar', originOperacao: 'edital Petrobras 2023.2 — Ênfase 8', originDutos: 'aplicação complementar' },
+      { id: 'q5-classificacao', title: 'Classificação das reações (síntese, decomposição, simples e dupla troca)', priorityOperacao: 'importante', priorityDutos: 'complementar', originOperacao: 'edital Petrobras 2023.2 — Ênfase 8', originDutos: 'aplicação complementar' },
+      { id: 'q5-lavoisier', title: 'Lei de conservação das massas (Lavoisier)', priorityOperacao: 'essencial', priorityDutos: 'complementar', originOperacao: 'edital Petrobras 2023.2 — Ênfase 8', originDutos: 'aplicação complementar' },
+      { id: 'q5-balanceamento', title: 'Balanceamento de equações químicas (tentativas)', priorityOperacao: 'essencial', priorityDutos: 'complementar', originOperacao: 'edital Petrobras 2023.2 — Ênfase 8', originDutos: 'aplicação complementar' },
     ],
     step1DiagnosticIntro:
       'Diagnóstico da Etapa 5: verifique se você diferencia mudança física de química e sabe contar átomos em fórmulas.',
@@ -462,10 +462,10 @@ export const CHEMISTRY_TRACK: StageContent[] = [
     pdfComparisonNote:
       'Integra os Mapas 92 (Estequiometria e Reagente Limitante), 100 (Mol e Massa Molar) e 93 (Estudo dos Gases, Boyle, Charles, Gay-Lussac e PV=nRT). A trilha inclui também cálculos de Pureza e Rendimento, frequentes em provas da CESGRANRIO.',
     subtopics: [
-      { id: 'q6-mol', title: 'Mol, massa molar e Número de Avogadro' },
-      { id: 'q6-estequiometria', title: 'Estequiometria e proporção molar' },
-      { id: 'q6-limitante', title: 'Reagente limitante, pureza e rendimento' },
-      { id: 'q6-gases', title: 'Estudo dos gases e Equação Geral (PV = nRT)' },
+      { id: 'q6-mol', title: 'Mol, massa molar e Número de Avogadro', priorityOperacao: 'essencial', priorityDutos: 'complementar', originOperacao: 'edital Petrobras 2023.2 — Ênfase 8', originDutos: 'aplicação complementar' },
+      { id: 'q6-estequiometria', title: 'Estequiometria e proporção molar', priorityOperacao: 'essencial', priorityDutos: 'complementar', originOperacao: 'edital Petrobras 2023.2 — Ênfase 8', originDutos: 'aplicação complementar' },
+      { id: 'q6-limitante', title: 'Reagente limitante, pureza e rendimento', priorityOperacao: 'essencial', priorityDutos: 'complementar', originOperacao: 'edital Petrobras 2023.2 — Ênfase 8', originDutos: 'aplicação complementar' },
+      { id: 'q6-gases', title: 'Estudo dos gases e Equação Geral (PV = nRT)', priorityOperacao: 'essencial', priorityDutos: 'importante', originOperacao: 'edital Petrobras 2023.2 — Ênfase 8', originDutos: 'pré-requisito matemático/físico/químico' },
     ],
     step1DiagnosticIntro:
       'Diagnóstico da Etapa 6: avalie sua habilidade com proporções, conversão massa-mol e variáveis de gases.',
@@ -561,10 +561,10 @@ export const CHEMISTRY_TRACK: StageContent[] = [
     pdfComparisonNote:
       'Reúne os Mapas 103 (Termoquímica e Lei de Hess), 94 (Oxidação e Redução / NOX) e 102 (Equilíbrio Químico e Princípio de Le Chatelier).',
     subtopics: [
-      { id: 'q7-termoquimica', title: 'Termoquímica, entalpia (ΔH) e Lei de Hess' },
-      { id: 'q7-redox', title: 'Oxidação, redução e número de oxidação (NOX)' },
-      { id: 'q7-equilibrio', title: 'Equilíbrio químico (v_d = v_i)' },
-      { id: 'q7-lechatelier', title: 'Princípio de Le Chatelier' },
+      { id: 'q7-termoquimica', title: 'Termoquímica, entalpia (ΔH) e Lei de Hess', priorityOperacao: 'essencial', priorityDutos: 'importante', originOperacao: 'edital Petrobras 2023.2 — Ênfase 8', originDutos: 'pré-requisito matemático/físico/químico' },
+      { id: 'q7-redox', title: 'Oxidação, redução e número de oxidação (NOX)', priorityOperacao: 'essencial', priorityDutos: 'complementar', originOperacao: 'edital Petrobras 2023.2 — Ênfase 8', originDutos: 'aplicação complementar' },
+      { id: 'q7-equilibrio', title: 'Equilíbrio químico (v_d = v_i)', priorityOperacao: 'essencial', priorityDutos: 'complementar', originOperacao: 'edital Petrobras 2023.2 — Ênfase 8', originDutos: 'aplicação complementar' },
+      { id: 'q7-lechatelier', title: 'Princípio de Le Chatelier', priorityOperacao: 'essencial', priorityDutos: 'complementar', originOperacao: 'edital Petrobras 2023.2 — Ênfase 8', originDutos: 'aplicação complementar' },
     ],
     step1DiagnosticIntro:
       'Diagnóstico da Etapa 7: avalie seu entendimento sobre calor de reação, perda/ganho de elétrons e reversibilidade.',
@@ -641,10 +641,10 @@ export const CHEMISTRY_TRACK: StageContent[] = [
     pdfComparisonNote:
       'Integra os Mapas 97 (Hidrocarbonetos e relação com o petróleo) e 98 (Polímeros) aos Mapas 110–111 (Refino de Petróleo: Destilação, Craqueamento, Reforma, Hidrotratamento e Dessulfurização). Inclui também revisão das principais funções orgânicas.',
     subtopics: [
-      { id: 'q8-hidrocarbonetos', title: 'Hidrocarbonetos: alcanos, alcenos, alcinos e aromáticos' },
-      { id: 'q8-funcoes', title: 'Principais funções orgânicas oxigenadas e nitrogenadas' },
-      { id: 'q8-polimeros', title: 'Polímeros: adição, condensação, termoplásticos, termofixos e elastômeros' },
-      { id: 'q8-petroleo', title: 'Aplicações industriais e refino de petróleo' },
+      { id: 'q8-hidrocarbonetos', title: 'Hidrocarbonetos: alcanos, alcenos, alcinos e aromáticos', priorityOperacao: 'importante', priorityDutos: 'importante', originOperacao: 'edital Petrobras 2023.2 — Ênfase 8', originDutos: 'aplicação complementar' },
+      { id: 'q8-funcoes', title: 'Principais funções orgânicas oxigenadas e nitrogenadas', priorityOperacao: 'complementar', priorityDutos: 'complementar', originOperacao: 'aplicação complementar', originDutos: 'aplicação complementar', depthNote: 'Nível de reconhecimento funcional apenas (ex.: álcool, ácido carboxílico); não invista tempo em nomenclatura extensa ou isomeria avançada.' },
+      { id: 'q8-polimeros', title: 'Polímeros: adição, condensação, termoplásticos, termofixos e elastômeros', priorityOperacao: 'importante', priorityDutos: 'complementar', originOperacao: 'aplicação complementar', originDutos: 'aplicação complementar' },
+      { id: 'q8-petroleo', title: 'Aplicações industriais e refino de petróleo', priorityOperacao: 'essencial', priorityDutos: 'importante', originOperacao: 'edital Petrobras 2023.2 — Ênfase 8', originDutos: 'aplicação complementar' },
     ],
     step1DiagnosticIntro:
       'Diagnóstico da Etapa 8: verifique o que você conhece sobre cadeias de carbono, funções orgânicas e frações do petróleo.',
@@ -655,8 +655,8 @@ export const CHEMISTRY_TRACK: StageContent[] = [
       'Os plásticos que amolecem com calor e podem ser reciclados são Termoplásticos (PE, PP, PVC); os que NÃO amolecem após a cura são Termofixos (resina epóxi, baquelite); os elásticos de vedação são Elastômeros (borracha, silicone).',
     ],
     step3TechnicalConcept: [
-      'Séries de hidrocarbonetos (PDF p. 97): Alcanos (CₙH₂ₙ₊₂, ligações σ, saturados), Alcenos (CₙH₂ₙ, 1 ligação dupla = 1σ + 1π, insaturados), Alcinos (CₙH₂ₙ₋₂, 1 tripla = 1σ + 2π), Aromáticos (anel benzênico com ressonância/elétrons π deslocalizados).',
-      'Principais funções orgânicas: Álcool (–OH ligado a C saturado, ex.: etanol), Fenol (–OH ligado a anel aromático), Aldeído (–CHO), Cetona (C=O entre carbonos), Ácido carboxílico (–COOH), Éster (–COO–), Éter (–O–), Amina (derivada de NH₃), Amida (–CONH₂).',
+      'Séries de hidrocarbonetos (PDF p. 97): Alcanos (CₙH₂ₙ₊₂, ligações simples/saturados), Alcenos (CₙH₂ₙ, 1 dupla ligação), Alcinos (CₙH₂ₙ₋₂, 1 tripla ligação), Aromáticos (anel benzênico).',
+      'Reconhecimento básico de funções orgânicas (complementar): Álcool (–OH ligado a C saturado, ex.: etanol), Ácido carboxílico (–COOH), Éster (–COO–), Cetona/Aldeído (carbonila C=O) — sem exigir regras extensas de nomenclatura IUPAC ou isomeria avançada.',
       'Polimerização (PDF p. 98): Por adição (monômeros insaturados abrem a dupla ligação sem formar subproduto, ex.: eteno → PE) e por condensação (monômeros com grupos funcionais reagem eliminando molécula pequena como H₂O, ex.: Nylon).',
       'Refino do Petróleo (PDF p. 110–111): Destilação atmosférica (separa por ponto de ebulição: C₁–C₄ GLP no topo, C₅–C₁₀ Nafta/Gasolina, C₁₀–C₁₆ Querosene, C₁₄–C₂₀ Diesel, >C₂₀ Resíduo para destilação a vácuo). Craqueamento/FCC (quebra moléculas pesadas em leves de maior valor); Reforma catalítica (aumenta octanagem da gasolina); Hidrotratamento/Dessulfurização (remove S, N, O e metais).',
     ],

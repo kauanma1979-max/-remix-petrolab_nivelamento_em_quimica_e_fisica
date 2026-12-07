@@ -1,6 +1,173 @@
 import { FormulaLibraryItem } from '../types';
 
 export const FORMULA_LIBRARY: FormulaLibraryItem[] = [
+  // MATEMÁTICA BÁSICA (M1–M5)
+  {
+    id: 'form-m-fracoes',
+    discipline: 'matematica',
+    stageNumber: 1,
+    title: 'Frações, Equivalência e Soma com Denominadores Diferentes',
+    expression: 'a/b ± c/d = (a·d ± b·c) / (b·d)   |   (a/b) ÷ (c/d) = (a/b) · (d/c)',
+    variables: [
+      { symbol: 'a, c', meaning: 'Numeradores (partes tomadas)', unit: 'número real' },
+      { symbol: 'b, d', meaning: 'Denominadores (partes em que o todo foi dividido, ≠ 0)', unit: 'número real ≠ 0' },
+    ],
+    whenToUse:
+      'Para somar/subtrair razões com bases diferentes, calcular frações de capacidades de tanques ou resolver divisões envolvendo razões em Física e Química.',
+    solvedExample: {
+      statement: 'Um tanque recebeu 1/3 de sua capacidade pela manhã e 1/4 à tarde. Que fração total foi preenchida?',
+      steps: [
+        '1) Denominador comum (MMC de 3 e 4) = 12.',
+        '2) Frações equivalentes: 1/3 = 4/12 e 1/4 = 3/12.',
+        '3) Somar os numeradores mantendo o denominador: 4/12 + 3/12 = 7/12.',
+      ],
+      result: '7/12 da capacidade do tanque.',
+    },
+    commonMistakes: [
+      'Somar os denominadores diretamente (1/3 + 1/4 ≠ 2/7!).',
+      'Esquecer de inverter a segunda fração na divisão.',
+    ],
+    quickQuestion: {
+      prompt: 'Quanto vale 2/5 + 1/2?',
+      options: ['3/7', '9/10', '3/10', '2/10'],
+      correctIndex: 1,
+      explanation: 'Frações equivalentes com denominador 10: 4/10 + 5/10 = 9/10.',
+    },
+    pdfReference: 'Módulo M1 — Operações, Sinais e Frações',
+  },
+  {
+    id: 'form-m-potencias',
+    discipline: 'matematica',
+    stageNumber: 2,
+    title: 'Propriedades de Potências e Notação Científica',
+    expression: 'aᵐ · aⁿ = aᵐ⁺ⁿ   |   aᵐ / aⁿ = aᵐ⁻ⁿ   |   (aᵐ)ⁿ = aᵐ·ⁿ   |   N = a × 10ⁿ (1 ≤ |a| < 10)',
+    variables: [
+      { symbol: 'a', meaning: 'Base ou mantissa (em notação científica, 1 ≤ |a| < 10)', unit: 'número real' },
+      { symbol: 'm, n', meaning: 'Expoentes (inteiros ou racionais)', unit: 'adimensional' },
+    ],
+    whenToUse:
+      'Em cálculos com Avogadro (10²³), pressões em Pa (10⁵), frequências em MHz/GHz (10⁶/10⁹), micro/nanopartículas (10⁻⁶/10⁻⁹) e áreas/volumes.',
+    solvedExample: {
+      statement: 'Simplifique a razão (6,0 × 10⁸) ÷ (1,5 × 10⁶).',
+      steps: [
+        '1) Dividir as mantissas: 6,0 ÷ 1,5 = 4,0.',
+        '2) Subtrair os expoentes de 10: 10⁸ / 10⁶ = 10⁸⁻⁶ = 10².',
+        '3) Juntar: 4,0 × 10² = 400.',
+      ],
+      result: '4,0 × 10² (400)',
+    },
+    commonMistakes: [
+      'Multiplicar expoentes em vez de somar em 10³ · 10⁴ (resultado é 10⁷, não 10¹²).',
+      'Errar sinal ao subtrair expoente negativo no denominador: 10⁸ / 10⁻² = 10⁸⁻⁽⁻²⁾ = 10¹⁰.',
+    ],
+    quickQuestion: {
+      prompt: 'Quanto vale (3 × 10⁵) · (2 × 10⁻²)?',
+      options: ['6 × 10⁻¹⁰', '6 × 10³', '5 × 10³', '6 × 10⁷'],
+      correctIndex: 1,
+      explanation: 'Multiplica-se 3×2 = 6 e somam-se os expoentes: 5 + (-2) = 3 → 6 × 10³.',
+    },
+    pdfReference: 'Módulo M2 — Potências e Notação Científica',
+  },
+  {
+    id: 'form-m-proporcao',
+    discipline: 'matematica',
+    stageNumber: 3,
+    title: 'Razão, Regra de Três (Direta/Inversa) e Porcentagem',
+    expression: 'Direta: y₁/x₁ = y₂/x₂   |   Inversa: x₁·y₁ = x₂·y₂   |   p% de V = (p/100)·V',
+    variables: [
+      { symbol: 'x, y', meaning: 'Grandezas relacionadas', unit: 'unidades compatíveis' },
+      { symbol: 'p%', meaning: 'Taxa percentual', unit: '% (por 100)' },
+    ],
+    whenToUse:
+      'Para estequiometria, diluições, variações percentuais, rendimento de máquinas/reações e relação entre velocidade e tempo ou área e velocidade em dutos.',
+    solvedExample: {
+      statement: 'Um reservatório esvazia em 6 horas usando 2 bombas iguais. Em quanto tempo esvazia com 3 bombas iguais?',
+      steps: [
+        '1) Identificar a relação: mais bombas → MENOS tempo (inversamente proporcionais!).',
+        '2) Produto constante: n₁ · t₁ = n₂ · t₂ → 2 · 6 = 3 · t₂.',
+        '3) Dividir ambos os lados por 3: t₂ = 12 / 3 = 4 horas.',
+      ],
+      result: '4 horas',
+    },
+    commonMistakes: [
+      'Aplicar multiplicação cruzada sem verificar antes se as grandezas são inversa ou diretamente proporcionais.',
+      'Calcular aumento de 20% seguido de desconto de 20% achando que volta ao valor original (1,2 × 0,8 = 0,96 → redução líquida de 4%).',
+    ],
+    quickQuestion: {
+      prompt: 'Se um reagente tem 80% de pureza e pesamos 250 g da amostra bruta, qual a massa pura de reagente?',
+      options: ['170 g', '200 g', '220 g', '312,5 g'],
+      correctIndex: 1,
+      explanation: '80% de 250 g = 0,80 × 250 = 200 g.',
+    },
+    pdfReference: 'Módulo M3 — Razão, Proporção e Porcentagem',
+  },
+  {
+    id: 'form-m-conversoes',
+    discipline: 'matematica',
+    stageNumber: 4,
+    title: 'Conversões de Unidades e Escalas Industriais',
+    expression: '1 m³ = 1.000 L = 10⁶ cm³   |   1 bar = 10⁵ Pa = 100 kPa   |   v(km/h) = 3,6 · v(m/s)',
+    variables: [
+      { symbol: 'k, M, m, μ', meaning: 'Quilo (10³), Mega (10⁶), mili (10⁻³), micro (10⁻⁶)', unit: 'prefixos SI' },
+      { symbol: 'T(K)', meaning: 'Temperatura absoluta = T(°C) + 273,15', unit: 'K (kelvin)' },
+    ],
+    whenToUse:
+      'Antes de substituir qualquer número em fórmulas de Física e Química, garantindo compatibilidade dimensional.',
+    solvedExample: {
+      statement: 'Converta uma vazão de 72 m³/h para litros por segundo (L/s).',
+      steps: [
+        '1) Converter numerador: 72 m³ × 1.000 L/m³ = 72.000 L.',
+        '2) Converter denominador: 1 h = 3.600 s.',
+        '3) Dividir: 72.000 L ÷ 3.600 s = 20 L/s.',
+      ],
+      result: '20 L/s',
+    },
+    commonMistakes: [
+      'Converter m² para cm² multiplicando por 10² em vez de 10⁴ (ou m³ por 10³ em vez de 10⁶).',
+      'Esquecer de dividir mL por 1.000 ao usar concentrações em g/L ou mol/L.',
+    ],
+    quickQuestion: {
+      prompt: 'Quantos Pascal (Pa) equivalem a 2,5 bar?',
+      options: ['2,5 × 10³ Pa', '2,5 × 10⁴ Pa', '2,5 × 10⁵ Pa', '2,5 × 10⁶ Pa'],
+      correctIndex: 2,
+      explanation: 'Como 1 bar = 10⁵ Pa, temos 2,5 bar = 2,5 × 10⁵ Pa (250 kPa).',
+    },
+    pdfReference: 'Módulo M4 e PDF p. 54',
+  },
+  {
+    id: 'form-m-equacoes',
+    discipline: 'matematica',
+    stageNumber: 5,
+    title: 'Equação do 1º Grau e Isolamento de Variáveis',
+    expression: 'Se a·x + b = c (a ≠ 0) ⇒ x = (c - b) / a   |   Princípio da Equivalência',
+    variables: [
+      { symbol: 'x', meaning: 'Incógnita ou grandeza física/química a determinar', unit: 'conforme a fórmula' },
+      { symbol: 'a, b, c', meaning: 'Coeficientes ou grandezas conhecidas', unit: 'compatíveis dimensionalmente' },
+    ],
+    whenToUse:
+      'Para resolver equações lineares e isolar qualquer grandeza em fórmulas como ρ = m/V, p = ρ·g·h, Q = A·v, P·V = n·R·T e V = R·I.',
+    solvedExample: {
+      statement: 'Isole o volume V na fórmula da densidade ρ = m / V e calcule V para m = 1.700 kg e ρ = 850 kg/m³.',
+      steps: [
+        '1) Multiplicar ambos os lados por V (operação inversa da divisão): ρ · V = m.',
+        '2) Dividir ambos os lados por ρ (ρ ≠ 0): V = m / ρ.',
+        '3) Substituir com unidades: V = 1.700 kg / 850 kg/m³ = 2,0 m³.',
+      ],
+      result: 'V = 2,0 m³',
+    },
+    commonMistakes: [
+      'Isolar uma variável do denominador apenas multiplicando pelo outro lado (errar fazendo V = m · ρ!).',
+      'Esquecer de aplicar a propriedade distributiva em todos os termos dentro de parênteses.',
+    ],
+    quickQuestion: {
+      prompt: 'Resolvendo 3·(x - 2) = 15, o valor de x é:',
+      options: ['3', '5', '7', '17/3'],
+      correctIndex: 2,
+      explanation: '3x - 6 = 15 → somando 6: 3x = 21 → dividindo por 3: x = 7.',
+    },
+    pdfReference: 'Módulo M5 — Equações e Fórmulas',
+  },
+
   // QUÍMICA
   {
     id: 'form-q-densidade',
@@ -295,6 +462,42 @@ export const FORMULA_LIBRARY: FormulaLibraryItem[] = [
       explanation: 'Pelo Princípio de Pascal (F₂/A₂ = F₁/A₁), F₂ = F₁ · (A₂/A₁) = 10 · F₁.',
     },
     pdfReference: 'PDF p. 65',
+  },
+  {
+    id: 'form-f-escoamento',
+    discipline: 'fisica',
+    stageNumber: 5,
+    title: 'Vazão, Continuidade, Reynolds e Perda de Carga',
+    expression: 'Q = V/Δt = A·v   |   ṁ = ρ·Q   |   A₁·v₁ = A₂·v₂   |   Re = ρ·v·D / μ   |   h_f = f·(L/D)·(v²/2g)',
+    variables: [
+      { symbol: 'Q', meaning: 'Vazão volumétrica', unit: 'm³/s (SI) ou L/s, m³/h' },
+      { symbol: 'ṁ', meaning: 'Vazão mássica', unit: 'kg/s' },
+      { symbol: 'A, v', meaning: 'Área da seção transversal e velocidade média', unit: 'm² e m/s' },
+      { symbol: 'Re', meaning: 'Número de Reynolds (< 2.000 laminar; > 4.000 turbulento)', unit: 'adimensional' },
+      { symbol: 'h_f', meaning: 'Perda de carga distribuída (Darcy-Weisbach — noção estrutural)', unit: 'm (coluna de fluido)' },
+    ],
+    whenToUse:
+      'Para calcular vazões em dutos e tubulações, prever aumento de velocidade em reduções de diâmetro, identificar regime de escoamento e avaliar como velocidade/diâmetro afetam a perda de carga.',
+    solvedExample: {
+      statement: 'Um oleoduto de área A₁ = 0,10 m² transporta óleo a v₁ = 2,0 m/s e reduz para A₂ = 0,05 m². Calcule a vazão Q e a velocidade v₂.',
+      steps: [
+        '1) Vazão volumétrica inicial: Q = A₁ · v₁ = 0,10 m² × 2,0 m/s = 0,20 m³/s (200 L/s).',
+        '2) Pela continuidade (fluido incompressível): A₁·v₁ = A₂·v₂ → 0,20 = 0,05 · v₂.',
+        '3) Isolando v₂: v₂ = 0,20 / 0,05 = 4,0 m/s (metade da área → dobro da velocidade).',
+      ],
+      result: 'Q = 0,20 m³/s (200 L/s) e v₂ = 4,0 m/s',
+    },
+    commonMistakes: [
+      'Confundir redução de DIÂMETRO pela metade (área cai 4× → v quadruplica) com redução de ÁREA pela metade (v dobra).',
+      'Tratar Darcy-Weisbach como cálculo pesado de hidráulica universitária quando a prova cobra principalmente a interpretação proporcional (h_f cresce com L e v² e cai fortemente quando D aumenta).',
+    ],
+    quickQuestion: {
+      prompt: 'Num duto incompressível em regime permanente, se o diâmetro interno cai pela metade (D₂ = D₁/2), a velocidade média v₂:',
+      options: ['Cai pela metade', 'Dobra', 'Quadruplica (4·v₁)', 'Permanece igual'],
+      correctIndex: 2,
+      explanation: 'Como A = π·D²/4, dividir D por 2 divide a área A por 4. Pela continuidade (A·v = cte), v quadruplica.',
+    },
+    pdfReference: 'PDF p. 64, 66 e 67',
   },
   {
     id: 'form-f-calor',

@@ -4,10 +4,12 @@ import {
   Atom,
   BarChart2,
   BookOpen,
+  Calculator,
   CheckCircle2,
   Clock,
   Flame,
   FlaskConical,
+  GitBranch,
   HelpCircle,
   Lock,
   Network,
@@ -18,13 +20,15 @@ import {
   Zap,
 } from 'lucide-react';
 import { CHEMISTRY_TRACK } from '../data/chemistryTrack';
+import { MATH_STAGE1_GUIDE, MATH_TRACK } from '../data/mathTrack';
 import { PHYSICS_TRACK } from '../data/physicsTrack';
-import { Discipline, StageContent, StudentProgressState, TabId } from '../types';
+import { Discipline, ExamFocus, StageContent, StudentProgressState, TabId } from '../types';
 
 interface DashboardViewProps {
   state: StudentProgressState;
   onNavigate: (tab: TabId) => void;
   onOpenStage: (discipline: Discipline, stageNumber: number) => void;
+  onSetExamFocus: (focus: ExamFocus) => void;
 }
 
 function formatDuration(totalSeconds: number): string {
@@ -36,7 +40,7 @@ function formatDuration(totalSeconds: number): string {
   return `${totalSeconds} s`;
 }
 
-export function DashboardView({ state, onNavigate, onOpenStage }: DashboardViewProps) {
+export function DashboardView({ state, onNavigate, onOpenStage, onSetExamFocus }: DashboardViewProps) {
   const [selectedHeatCell, setSelectedHeatCell] = useState<{
     discipline: Discipline;
     stageNumber: number;
@@ -49,8 +53,12 @@ export function DashboardView({ state, onNavigate, onOpenStage }: DashboardViewP
   } | null>(null);
 
   const analytics = useMemo(() => {
+    const mathCompleted = Object.values(state.mathStages).filter((s) => s.completed).length;
     const chemCompleted = Object.values(state.chemistryStages).filter((s) => s.completed).length;
     const physCompleted = Object.values(state.physicsStages).filter((s) => s.completed).length;
+    const mathInProgress = Object.values(state.mathStages).filter(
+      (s) => s.unlocked && !s.completed && (s.studiedSubtopics.length > 0 || s.diagnosticCompleted)
+    ).length;
     const chemInProgress = Object.values(state.chemistryStages).filter(
       (s) => s.unlocked && !s.completed && (s.studiedSubtopics.length > 0 || s.diagnosticCompleted)
     ).length;
@@ -71,8 +79,13 @@ export function DashboardView({ state, onNavigate, onOpenStage }: DashboardViewP
     const wrongCount = state.attempts.filter((a) => !a.isCorrect).length;
     const accuracyPercent = answeredCount > 0 ? Math.round((correctCount / answeredCount) * 100) : 0;
 
+    const mathAttempts = state.attempts.filter((a) => a.discipline === 'matematica');
     const chemAttempts = state.attempts.filter((a) => a.discipline === 'quimica');
     const physAttempts = state.attempts.filter((a) => a.discipline === 'fisica');
+    const mathAccuracyPct =
+      mathAttempts.length > 0
+        ? Math.round((mathAttempts.filter((a) => a.isCorrect).length / mathAttempts.length) * 100)
+        : 0;
     const chemAccuracyPct =
       chemAttempts.length > 0
         ? Math.round((chemAttempts.filter((a) => a.isCorrect).length / chemAttempts.length) * 100)
@@ -82,8 +95,15 @@ export function DashboardView({ state, onNavigate, onOpenStage }: DashboardViewP
         ? Math.round((physAttempts.filter((a) => a.isCorrect).length / physAttempts.length) * 100)
         : 0;
 
+    const mathSubtopics = allSubtopics.filter((s) => s.discipline === 'matematica');
     const chemSubtopics = allSubtopics.filter((s) => s.discipline === 'quimica');
     const physSubtopics = allSubtopics.filter((s) => s.discipline === 'fisica');
+    const mathMasteryPct =
+      mathSubtopics.length > 0
+        ? Math.round(
+            (mathSubtopics.filter((s) => s.status === 'dominado').length / mathSubtopics.length) * 100
+          )
+        : 0;
     const chemMasteryPct =
       chemSubtopics.length > 0
         ? Math.round(
@@ -99,7 +119,12 @@ export function DashboardView({ state, onNavigate, onOpenStage }: DashboardViewP
 
     const buildStageCells = (track: StageContent[]) =>
       track.map((st) => {
-        const progMap = st.discipline === 'quimica' ? state.chemistryStages : state.physicsStages;
+        const progMap =
+          st.discipline === 'matematica'
+            ? state.mathStages
+            : st.discipline === 'quimica'
+              ? state.chemistryStages
+              : state.physicsStages;
         const prog = progMap[st.stageNumber];
         const attempts = state.attempts.filter(
           (a) => a.discipline === st.discipline && a.stageNumber === st.stageNumber
@@ -109,7 +134,7 @@ export function DashboardView({ state, onNavigate, onOpenStage }: DashboardViewP
         return {
           discipline: st.discipline,
           stageNumber: st.stageNumber,
-          code: `${st.discipline === 'quimica' ? 'Q' : 'F'}${st.stageNumber}`,
+          code: `${st.discipline === 'matematica' ? 'M' : st.discipline === 'quimica' ? 'Q' : 'F'}${st.stageNumber}`,
           title: st.title,
           unlocked: Boolean(prog?.unlocked ?? st.stageNumber === 1),
           completed: Boolean(prog?.completed),
@@ -119,6 +144,7 @@ export function DashboardView({ state, onNavigate, onOpenStage }: DashboardViewP
         };
       });
 
+    const mathStageCells = buildStageCells(MATH_TRACK);
     const chemStageCells = buildStageCells(CHEMISTRY_TRACK);
     const physStageCells = buildStageCells(PHYSICS_TRACK);
 
@@ -132,6 +158,7 @@ export function DashboardView({ state, onNavigate, onOpenStage }: DashboardViewP
       })
       .slice(0, 5);
 
+    const nextMath = MATH_TRACK.find((st) => !state.mathStages[st.stageNumber]?.completed);
     const nextChem = CHEMISTRY_TRACK.find((st) => !state.chemistryStages[st.stageNumber]?.completed);
     const nextPhys = PHYSICS_TRACK.find((st) => !state.physicsStages[st.stageNumber]?.completed);
 
@@ -148,16 +175,22 @@ export function DashboardView({ state, onNavigate, onOpenStage }: DashboardViewP
       .slice(0, 4);
 
     return {
+      mathCompleted,
       chemCompleted,
       physCompleted,
+      mathInProgress,
       chemInProgress,
       physInProgress,
+      mathPct: Math.round((mathCompleted / MATH_TRACK.length) * 100),
       chemPct: Math.round((chemCompleted / CHEMISTRY_TRACK.length) * 100),
       physPct: Math.round((physCompleted / PHYSICS_TRACK.length) * 100),
+      mathAccuracyPct,
       chemAccuracyPct,
       physAccuracyPct,
+      mathAttemptsCount: mathAttempts.length,
       chemAttemptsCount: chemAttempts.length,
       physAttemptsCount: physAttempts.length,
+      mathMasteryPct,
       chemMasteryPct,
       physMasteryPct,
       totalSubtopics,
@@ -170,9 +203,11 @@ export function DashboardView({ state, onNavigate, onOpenStage }: DashboardViewP
       correctCount,
       wrongCount,
       accuracyPercent,
+      mathStageCells,
       chemStageCells,
       physStageCells,
       hotspots,
+      nextMath,
       nextChem,
       nextPhys,
       recentAttempts,
@@ -180,48 +215,84 @@ export function DashboardView({ state, onNavigate, onOpenStage }: DashboardViewP
     };
   }, [state]);
 
-  const recommended =
-    state.lastRecommended.discipline === 'fisica' && analytics.nextPhys
-      ? { discipline: 'fisica' as const, stage: analytics.nextPhys }
-      : analytics.nextChem
-        ? { discipline: 'quimica' as const, stage: analytics.nextChem }
-        : analytics.nextPhys
-          ? { discipline: 'fisica' as const, stage: analytics.nextPhys }
-          : null;
+  const isBrandNewStudent =
+    analytics.answeredCount === 0 &&
+    analytics.chemCompleted === 0 &&
+    analytics.physCompleted === 0 &&
+    analytics.studiedCount === 0;
+
+  const recommended = (() => {
+    if (isBrandNewStudent && analytics.nextMath) {
+      return { discipline: 'matematica' as const, stage: analytics.nextMath };
+    }
+    if (state.lastRecommended.discipline === 'matematica' && analytics.nextMath) {
+      return { discipline: 'matematica' as const, stage: analytics.nextMath };
+    }
+    if (state.lastRecommended.discipline === 'fisica' && analytics.nextPhys) {
+      return { discipline: 'fisica' as const, stage: analytics.nextPhys };
+    }
+    if (analytics.nextChem) {
+      return { discipline: 'quimica' as const, stage: analytics.nextChem };
+    }
+    if (analytics.nextPhys) {
+      return { discipline: 'fisica' as const, stage: analytics.nextPhys };
+    }
+    if (analytics.nextMath) {
+      return { discipline: 'matematica' as const, stage: analytics.nextMath };
+    }
+    return null;
+  })();
+
+  const examFocus = state.examFocus ?? 'ambas';
 
   return (
     <div className="space-y-6">
-      {/* Cabeçalho Principal + Próxima Aula Recomendada */}
-      <section className="surface-card p-5 sm:p-6">
+      {/* Cabeçalho Principal + Foco de Concurso + Próxima Aula Recomendada */}
+      <section className="surface-card p-5 sm:p-6 space-y-5">
         <div className="flex flex-col gap-5 lg:flex-row lg:items-center lg:justify-between">
-          <div className="max-w-2xl">
-            <p className="type-eyebrow text-[var(--color-primary)]">
-              Nivelamento Progressivo · Petrobras e Transpetro (CESGRANRIO)
+          <div className="max-w-2xl space-y-2">
+            <p className="text-xs font-semibold text-[var(--color-primary)]">
+              Nivelamento Progressivo · Petrobras Operação · Transpetro Dutos e Terminais
             </p>
-            <h1 className="type-page-title mt-1">
+            <h1 className="type-page-title">
               {state.profile?.name
                 ? `Painel de estudos de ${state.profile.name}`
-                : 'Painel inteligente de nivelamento'}
+                : 'Painel de nivelamento'}
             </h1>
-            <p className="type-body mt-2">
-              Cada etapa exige diagnóstico, estudo guiado, autoexplicação e desempenho mínimo de{' '}
-              <strong className="font-semibold text-[var(--color-text)] tabular-nums">80%</strong> para desbloquear o próximo nível.
+            <p className="type-body">
+              Consolide a base matemática, avance por Química e Física e conecte o estudo à{' '}
+              <button
+                type="button"
+                onClick={() => onNavigate('exam-bridge')}
+                className="font-semibold text-[var(--color-primary)] hover:underline underline-offset-4 cursor-pointer"
+              >
+                Ponte Industrial &amp; Matriz dos Editais
+              </button>
+              . Meta sugerida de domínio:{' '}
+              <strong className="font-semibold text-[var(--color-text)] tabular-nums">80%</strong> + autoexplicação.
             </p>
           </div>
 
           {recommended && (
-            <div className="surface-inset flex flex-col gap-2.5 p-4 lg:min-w-80">
-              <div className="flex items-center justify-between gap-2 text-xs font-medium text-[var(--color-text-muted)]">
-                <span>Próxima aula recomendada</span>
+            <div className="surface-section p-4 sm:p-5 lg:min-w-84 space-y-3 border border-[var(--color-border)]">
+              <div className="flex items-center justify-between gap-2 text-xs text-[var(--color-text-muted)]">
+                <span>
+                  {isBrandNewStudent ? 'Primeiro passo recomendado' : 'Próxima aula recomendada'}
+                </span>
                 <span
-                  className={
-                    recommended.discipline === 'quimica'
-                      ? 'font-semibold text-[var(--color-primary)]'
-                      : 'font-semibold text-[var(--color-secondary)]'
-                  }
+                  className={`font-semibold ${
+                    recommended.discipline === 'matematica'
+                      ? 'text-[var(--color-math)]'
+                      : recommended.discipline === 'quimica'
+                        ? 'text-[var(--color-primary)]'
+                        : 'text-[var(--color-secondary)]'
+                  }`}
                 >
-                  {recommended.discipline === 'quimica' ? 'Química' : 'Física'} · Etapa{' '}
-                  {recommended.stage.stageNumber}
+                  {recommended.discipline === 'matematica'
+                    ? `Matemática · Módulo ${recommended.stage.stageNumber}`
+                    : recommended.discipline === 'quimica'
+                      ? `Química · Etapa ${recommended.stage.stageNumber}`
+                      : `Física · Etapa ${recommended.stage.stageNumber}`}
                 </span>
               </div>
               <p className="font-display text-base font-bold text-[var(--color-text)]">
@@ -230,26 +301,164 @@ export function DashboardView({ state, onNavigate, onOpenStage }: DashboardViewP
               <button
                 type="button"
                 onClick={() => onOpenStage(recommended.discipline, recommended.stage.stageNumber)}
-                className={recommended.discipline === 'quimica' ? 'btn-primary w-full' : 'btn-physics w-full'}
+                className={
+                  recommended.discipline === 'matematica'
+                    ? 'btn-math w-full'
+                    : recommended.discipline === 'quimica'
+                      ? 'btn-primary w-full'
+                      : 'btn-physics w-full'
+                }
               >
-                <span>Estudar etapa agora</span>
+                <span>Estudar agora</span>
                 <ArrowRight className="h-4 w-4" aria-hidden="true" />
               </button>
             </div>
           )}
         </div>
+
+        {/* Seletor de Foco de Concurso + Ações Rápidas */}
+        <div className="flex flex-col gap-3 border-t border-[var(--color-border)] pt-4 lg:flex-row lg:items-center lg:justify-between">
+          <div className="flex flex-wrap items-center gap-2.5">
+            <span className="text-xs font-semibold text-[var(--color-text-secondary)]">
+              Foco de concurso:
+            </span>
+            <div
+              role="group"
+              aria-label="Selecionar foco de concurso"
+              className="inline-flex flex-wrap gap-1 rounded-lg border border-[var(--color-border)] bg-[var(--color-surface-muted)] p-1"
+            >
+              {(
+                [
+                  { id: 'ambas', label: 'Ambas as ênfases' },
+                  { id: 'operacao', label: 'Operação (Petrobras 2023.2)' },
+                  { id: 'dutos', label: 'Dutos e Terminais (Transpetro 2026.3)' },
+                ] as const
+              ).map((opt) => (
+                <button
+                  key={opt.id}
+                  type="button"
+                  aria-pressed={examFocus === opt.id}
+                  onClick={() => onSetExamFocus(opt.id)}
+                  className={`min-h-9 rounded-md px-3 py-1.5 text-xs font-semibold transition cursor-pointer whitespace-nowrap shrink-0 ${
+                    examFocus === opt.id
+                      ? 'bg-[var(--color-surface)] text-[var(--color-text)] shadow-sm'
+                      : 'text-[var(--color-text-muted)] hover:text-[var(--color-text)]'
+                  }`}
+                >
+                  {opt.label}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            {!state.mathInitialDiagnostic?.completed && (
+              <button
+                type="button"
+                onClick={() => onOpenStage('matematica', 1)}
+                className="btn-secondary !min-h-10 text-xs !border-[var(--color-math-border)] !text-[var(--color-math)] hover:!bg-[var(--color-math-soft)]"
+              >
+                <Calculator className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>Diagnóstico Inicial de Matemática (9 q.)</span>
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => onNavigate('exam-bridge')}
+              className="btn-secondary !min-h-10 text-xs"
+            >
+              <GitBranch className="h-3.5 w-3.5 text-[var(--color-cyan-text)]" aria-hidden="true" />
+              <span>Matriz &amp; Ponte Industrial</span>
+            </button>
+          </div>
+        </div>
       </section>
 
-      {/* Mapa Visual Compacto de Rotas (Química Q1–Q8 & Física F1–F9) */}
+      {/* Bloco Guia: Etapa 1 — Fundamentos matemáticos (Essencial) */}
+      <section
+        className="surface-card p-5 sm:p-6 space-y-4"
+        aria-label="Etapa 1 — Fundamentos matemáticos"
+      >
+        <div className="flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between border-b border-[var(--color-border)] pb-4">
+          <div className="space-y-1">
+            <div className="meta-inline">
+              <span className="font-semibold text-[var(--color-math)]">{MATH_STAGE1_GUIDE.priority}</span>
+              <span aria-hidden="true">·</span>
+              <span>Base para Química (Q1–Q8) e Física (F1–F9)</span>
+              <span aria-hidden="true">·</span>
+              <span className="font-mono tabular-nums">{analytics.mathCompleted}/5 módulos concluídos</span>
+            </div>
+            <h2 className="type-section-title flex items-center gap-2">
+              <Calculator className="h-4.5 w-4.5 text-[var(--color-math)] shrink-0" aria-hidden="true" />
+              <span>{MATH_STAGE1_GUIDE.title}</span>
+            </h2>
+            <p className="text-sm text-[var(--color-text-secondary)]">
+              <strong className="font-semibold text-[var(--color-text)]">Objetivo:</strong>{' '}
+              {MATH_STAGE1_GUIDE.objective}
+            </p>
+          </div>
+
+          <button
+            type="button"
+            onClick={() => onOpenStage('matematica', 1)}
+            className="btn-math text-xs self-start sm:self-auto"
+          >
+            <span>Abrir trilha matemática</span>
+            <ArrowRight className="h-4 w-4" aria-hidden="true" />
+          </button>
+        </div>
+
+        <ol className="grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-3">
+          {MATH_STAGE1_GUIDE.topics.map((topic, index) => {
+            const prog = state.mathStages[topic.moduleNumber];
+            const isCompleted = Boolean(prog?.completed);
+            const isUnlocked = Boolean(prog?.unlocked ?? topic.moduleNumber === 1);
+            const statusText = isCompleted ? 'Concluído' : isUnlocked ? 'Disponível' : 'Pré-requisito';
+
+            return (
+              <li key={topic.id}>
+                <button
+                  type="button"
+                  onClick={() => onOpenStage('matematica', topic.moduleNumber)}
+                  className={`flex w-full min-h-14 items-center justify-between gap-3 rounded-lg border px-3.5 py-2.5 text-left transition cursor-pointer ${
+                    isCompleted
+                      ? 'border-[var(--color-success-border)] bg-[var(--color-success-soft)]/60 hover:border-[var(--color-success)]'
+                      : 'border-[var(--color-border)] bg-[var(--color-surface-muted)]/60 hover:border-[var(--color-math-border)] hover:bg-[var(--color-math-soft)]/50'
+                  }`}
+                >
+                  <div className="min-w-0">
+                    <p className="text-sm font-semibold text-[var(--color-text)] leading-snug">
+                      <span className="font-mono text-xs text-[var(--color-math)] mr-1.5 tabular-nums">
+                        0{index + 1}.
+                      </span>
+                      {topic.label}
+                    </p>
+                    <p className="mt-0.5 text-xs text-[var(--color-text-muted)]">
+                      Módulo {topic.moduleCode} · {statusText}
+                    </p>
+                  </div>
+                  {isCompleted ? (
+                    <CheckCircle2 className="h-4 w-4 text-[var(--color-success)] shrink-0" aria-hidden="true" />
+                  ) : (
+                    <ArrowRight className="h-4 w-4 text-[var(--color-text-muted)] shrink-0" aria-hidden="true" />
+                  )}
+                </button>
+              </li>
+            );
+          })}
+        </ol>
+      </section>
+
+      {/* Mapa Visual Compacto de Rotas (22 Etapas sem cartões aninhados) */}
       <section className="surface-card p-5 sm:p-6 space-y-4" aria-label="Mapa visual das trilhas de aprendizagem">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div>
             <h2 className="type-section-title flex items-center gap-2">
               <Network className="h-4.5 w-4.5 text-[var(--color-cyan-text)]" aria-hidden="true" />
-              <span>Mapa de Nivelamento Científico (17 Etapas)</span>
+              <span>Mapa de Nivelamento Científico (22 Etapas)</span>
             </h2>
-            <p className="text-xs text-[var(--color-text-muted)]">
-              Clique em qualquer etapa desbloqueada para estudar diretamente ou abra o Atlas Interativo completo.
+            <p className="text-xs text-[var(--color-text-muted)] mt-0.5">
+              Fundamentos matemáticos (M1–M5) · Química (Q1–Q8) · Física (F1–F9)
             </p>
           </div>
           <button
@@ -262,9 +471,60 @@ export function DashboardView({ state, onNavigate, onOpenStage }: DashboardViewP
           </button>
         </div>
 
-        <div className="space-y-3">
+        <div className="divide-y divide-[var(--color-border)] border-t border-[var(--color-border)]">
+          {/* Rota Matemática Básica */}
+          <div className="py-3.5 first:pt-3">
+            <div className="mb-2.5 flex items-center justify-between text-xs">
+              <span className="inline-flex items-center gap-1.5 font-bold text-[var(--color-math)]">
+                <Calculator className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>Matemática Básica — Módulos M1–M5</span>
+              </span>
+              <span className="font-mono font-semibold text-[var(--color-text-muted)] tabular-nums">
+                {analytics.mathCompleted}/5 concluídos
+              </span>
+            </div>
+            <div className="flex items-center gap-2 overflow-x-auto pb-1">
+              {analytics.mathStageCells.map((cell, idx) => (
+                <div key={cell.code} className="flex items-center gap-2 shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => onOpenStage('matematica', cell.stageNumber)}
+                    title={`${cell.code}: ${cell.title}`}
+                    className={`flex min-h-12 min-w-[126px] max-w-[152px] flex-col justify-center gap-0.5 rounded-lg border px-2.5 py-2 text-left transition cursor-pointer ${
+                      cell.completed
+                        ? 'border-[var(--color-success-border)] bg-[var(--color-success-soft)] text-[var(--color-success-text)] hover:border-[var(--color-success)]'
+                        : cell.unlocked
+                          ? 'border-[var(--color-math-border)] bg-[var(--color-surface)] text-[var(--color-text)] hover:border-[var(--color-math)]'
+                          : 'border-[var(--color-border)] bg-[var(--color-surface-muted)] text-[var(--color-text-muted)] opacity-85 hover:opacity-100'
+                    }`}
+                  >
+                    <div className="flex items-center justify-between gap-1 text-[11px] font-mono font-bold">
+                      <span>{cell.code}</span>
+                      {cell.completed ? (
+                        <CheckCircle2 className="h-3.5 w-3.5 text-[var(--color-success)]" aria-hidden="true" />
+                      ) : cell.unlocked ? (
+                        <Unlock className="h-3.5 w-3.5 text-[var(--color-math)]" aria-hidden="true" />
+                      ) : (
+                        <Lock className="h-3 w-3 text-[var(--color-text-muted)]" aria-hidden="true" />
+                      )}
+                    </div>
+                    <span className="truncate text-[11px] font-medium">{cell.title}</span>
+                  </button>
+                  {idx < analytics.mathStageCells.length - 1 && (
+                    <div
+                      className={`h-0.5 w-3 shrink-0 ${
+                        cell.completed ? 'bg-[var(--color-success)]' : 'bg-[var(--color-border-strong)]'
+                      }`}
+                      aria-hidden="true"
+                    />
+                  )}
+                </div>
+              ))}
+            </div>
+          </div>
+
           {/* Rota Química */}
-          <div className="surface-inset p-3.5">
+          <div className="py-3.5">
             <div className="mb-2.5 flex items-center justify-between text-xs">
               <span className="inline-flex items-center gap-1.5 font-bold text-[var(--color-primary)]">
                 <FlaskConical className="h-3.5 w-3.5" aria-hidden="true" />
@@ -279,15 +539,14 @@ export function DashboardView({ state, onNavigate, onOpenStage }: DashboardViewP
                 <div key={cell.code} className="flex items-center gap-2 shrink-0">
                   <button
                     type="button"
-                    disabled={!cell.unlocked}
-                    onClick={() => cell.unlocked && onOpenStage('quimica', cell.stageNumber)}
+                    onClick={() => onOpenStage('quimica', cell.stageNumber)}
                     title={`${cell.code}: ${cell.title}`}
-                    className={`flex min-w-[116px] max-w-[138px] flex-col gap-1 rounded-lg border px-2.5 py-2 text-left transition ${
+                    className={`flex min-h-12 min-w-[116px] max-w-[138px] flex-col justify-center gap-0.5 rounded-lg border px-2.5 py-2 text-left transition cursor-pointer ${
                       cell.completed
-                        ? 'border-[var(--color-success-border)] bg-[var(--color-success-soft)] text-[var(--color-success-text)] cursor-pointer hover:border-[var(--color-success)]'
+                        ? 'border-[var(--color-success-border)] bg-[var(--color-success-soft)] text-[var(--color-success-text)] hover:border-[var(--color-success)]'
                         : cell.unlocked
-                          ? 'border-[var(--color-primary-border)] bg-[var(--color-surface)] text-[var(--color-text)] cursor-pointer hover:border-[var(--color-primary)]'
-                          : 'border-[var(--color-border)] bg-[var(--color-surface-muted)] text-[var(--color-text-muted)] opacity-75 cursor-not-allowed'
+                          ? 'border-[var(--color-primary-border)] bg-[var(--color-surface)] text-[var(--color-text)] hover:border-[var(--color-primary)]'
+                          : 'border-[var(--color-border)] bg-[var(--color-surface-muted)] text-[var(--color-text-muted)] opacity-80 hover:opacity-100'
                     }`}
                   >
                     <div className="flex items-center justify-between gap-1 text-[11px] font-mono font-bold">
@@ -316,7 +575,7 @@ export function DashboardView({ state, onNavigate, onOpenStage }: DashboardViewP
           </div>
 
           {/* Rota Física */}
-          <div className="surface-inset p-3.5">
+          <div className="py-3.5 last:pb-0">
             <div className="mb-2.5 flex items-center justify-between text-xs">
               <span className="inline-flex items-center gap-1.5 font-bold text-[var(--color-secondary)]">
                 <Zap className="h-3.5 w-3.5" aria-hidden="true" />
@@ -331,15 +590,14 @@ export function DashboardView({ state, onNavigate, onOpenStage }: DashboardViewP
                 <div key={cell.code} className="flex items-center gap-2 shrink-0">
                   <button
                     type="button"
-                    disabled={!cell.unlocked}
-                    onClick={() => cell.unlocked && onOpenStage('fisica', cell.stageNumber)}
+                    onClick={() => onOpenStage('fisica', cell.stageNumber)}
                     title={`${cell.code}: ${cell.title}`}
-                    className={`flex min-w-[116px] max-w-[138px] flex-col gap-1 rounded-lg border px-2.5 py-2 text-left transition ${
+                    className={`flex min-h-12 min-w-[116px] max-w-[138px] flex-col justify-center gap-0.5 rounded-lg border px-2.5 py-2 text-left transition cursor-pointer ${
                       cell.completed
-                        ? 'border-[var(--color-success-border)] bg-[var(--color-success-soft)] text-[var(--color-success-text)] cursor-pointer hover:border-[var(--color-success)]'
+                        ? 'border-[var(--color-success-border)] bg-[var(--color-success-soft)] text-[var(--color-success-text)] hover:border-[var(--color-success)]'
                         : cell.unlocked
-                          ? 'border-[var(--color-secondary-border)] bg-[var(--color-surface)] text-[var(--color-text)] cursor-pointer hover:border-[var(--color-secondary)]'
-                          : 'border-[var(--color-border)] bg-[var(--color-surface-muted)] text-[var(--color-text-muted)] opacity-75 cursor-not-allowed'
+                          ? 'border-[var(--color-secondary-border)] bg-[var(--color-surface)] text-[var(--color-text)] hover:border-[var(--color-secondary)]'
+                          : 'border-[var(--color-border)] bg-[var(--color-surface-muted)] text-[var(--color-text-muted)] opacity-80 hover:opacity-100'
                     }`}
                   >
                     <div className="flex items-center justify-between gap-1 text-[11px] font-mono font-bold">
@@ -369,8 +627,58 @@ export function DashboardView({ state, onNavigate, onOpenStage }: DashboardViewP
         </div>
       </section>
 
-      {/* Progresso das Trilhas (Química vs Física) */}
-      <section className="grid grid-cols-1 gap-4 md:grid-cols-2" aria-label="Progresso por disciplina">
+      {/* Progresso das 3 Frentes (Matemática Básica, Química e Física) */}
+      <section className="grid grid-cols-1 gap-4 md:grid-cols-3" aria-label="Progresso por disciplina">
+        <div className="surface-card p-5">
+          <div className="flex items-start justify-between gap-3">
+            <div className="flex items-center gap-3">
+              <div className="flex h-11 w-11 items-center justify-center rounded-xl bg-[var(--color-math-soft)] text-[var(--color-math)] shrink-0">
+                <Calculator className="h-5 w-5" aria-hidden="true" />
+              </div>
+              <div>
+                <h2 className="type-section-title">Matemática Básica</h2>
+                <p className="text-xs text-[var(--color-text-muted)] tabular-nums">
+                  {analytics.mathCompleted} de {MATH_TRACK.length} módulos · {analytics.mathInProgress} em andamento
+                </p>
+              </div>
+            </div>
+            <span className="font-mono text-lg font-bold text-[var(--color-math)] tabular-nums">
+              {analytics.mathPct}%
+            </span>
+          </div>
+
+          <div
+            className="mt-4 h-2.5 w-full overflow-hidden rounded-full bg-slate-100"
+            role="progressbar"
+            aria-valuenow={analytics.mathPct}
+            aria-valuemin={0}
+            aria-valuemax={100}
+            aria-label="Progresso em Matemática Básica"
+          >
+            <div
+              className="h-full rounded-full bg-[var(--color-math)] transition-[width] duration-300"
+              style={{ width: `${analytics.mathPct}%` }}
+            />
+          </div>
+
+          <div className="mt-4 flex flex-wrap items-center justify-between gap-2 text-xs text-[var(--color-text-secondary)]">
+            <span className="inline-flex items-center gap-1.5">
+              <Clock className="h-3.5 w-3.5 text-[var(--color-text-muted)]" aria-hidden="true" />
+              Tempo:{' '}
+              <strong className="font-mono text-[var(--color-text)] tabular-nums">
+                {formatDuration(state.studySeconds.matematica)}
+              </strong>
+            </span>
+            <button
+              type="button"
+              onClick={() => onNavigate('mathematics')}
+              className="font-semibold text-[var(--color-math)] hover:underline underline-offset-4 cursor-pointer whitespace-nowrap shrink-0"
+            >
+              Abrir trilha →
+            </button>
+          </div>
+        </div>
+
         <div className="surface-card p-5">
           <div className="flex items-start justify-between gap-3">
             <div className="flex items-center gap-3">
@@ -380,8 +688,7 @@ export function DashboardView({ state, onNavigate, onOpenStage }: DashboardViewP
               <div>
                 <h2 className="type-section-title">Trilha de Química</h2>
                 <p className="text-xs text-[var(--color-text-muted)] tabular-nums">
-                  {analytics.chemCompleted} de {CHEMISTRY_TRACK.length} etapas concluídas ·{' '}
-                  {analytics.chemInProgress} em andamento
+                  {analytics.chemCompleted} de {CHEMISTRY_TRACK.length} etapas · {analytics.chemInProgress} em andamento
                 </p>
               </div>
             </div>
@@ -407,7 +714,7 @@ export function DashboardView({ state, onNavigate, onOpenStage }: DashboardViewP
           <div className="mt-4 flex flex-wrap items-center justify-between gap-2 text-xs text-[var(--color-text-secondary)]">
             <span className="inline-flex items-center gap-1.5">
               <Clock className="h-3.5 w-3.5 text-[var(--color-text-muted)]" aria-hidden="true" />
-              Tempo dedicado:{' '}
+              Tempo:{' '}
               <strong className="font-mono text-[var(--color-text)] tabular-nums">
                 {formatDuration(state.studySeconds.quimica)}
               </strong>
@@ -431,8 +738,7 @@ export function DashboardView({ state, onNavigate, onOpenStage }: DashboardViewP
               <div>
                 <h2 className="type-section-title">Trilha de Física</h2>
                 <p className="text-xs text-[var(--color-text-muted)] tabular-nums">
-                  {analytics.physCompleted} de {PHYSICS_TRACK.length} etapas concluídas ·{' '}
-                  {analytics.physInProgress} em andamento
+                  {analytics.physCompleted} de {PHYSICS_TRACK.length} etapas · {analytics.physInProgress} em andamento
                 </p>
               </div>
             </div>
@@ -458,7 +764,7 @@ export function DashboardView({ state, onNavigate, onOpenStage }: DashboardViewP
           <div className="mt-4 flex flex-wrap items-center justify-between gap-2 text-xs text-[var(--color-text-secondary)]">
             <span className="inline-flex items-center gap-1.5">
               <Clock className="h-3.5 w-3.5 text-[var(--color-text-muted)]" aria-hidden="true" />
-              Tempo dedicado:{' '}
+              Tempo:{' '}
               <strong className="font-mono text-[var(--color-text)] tabular-nums">
                 {formatDuration(state.studySeconds.fisica)}
               </strong>
@@ -524,16 +830,16 @@ export function DashboardView({ state, onNavigate, onOpenStage }: DashboardViewP
 
       {/* Gráficos Dinâmicos do Painel: Comparação Disciplinar, Distribuição de Domínio e Heatmap */}
       <section className="grid grid-cols-1 gap-4 lg:grid-cols-12" aria-label="Visualizações analíticas reais">
-        {/* Comparação Química vs Física + Distribuição de Domínio */}
+        {/* Comparação Matemática × Química × Física + Distribuição de Domínio */}
         <div className="surface-card p-5 lg:col-span-6 space-y-5">
           <div className="flex items-center justify-between gap-2">
             <div>
               <h2 className="type-section-title flex items-center gap-2">
                 <BarChart2 className="h-4.5 w-4.5 text-[var(--color-primary)]" aria-hidden="true" />
-                <span>Comparação Química × Física</span>
+                <span>Comparação Mat × Quím × Fís</span>
               </h2>
               <p className="text-xs text-[var(--color-text-muted)]">
-                Comparativo direto entre conclusão de etapas, acurácia e domínio de subtópicos.
+                Comparativo direto entre conclusão, acurácia e domínio de subtópicos nas 3 trilhas.
               </p>
             </div>
             <button
@@ -549,22 +855,28 @@ export function DashboardView({ state, onNavigate, onOpenStage }: DashboardViewP
             {[
               {
                 label: 'Etapas concluídas',
+                math: analytics.mathPct,
                 chem: analytics.chemPct,
                 phys: analytics.physPct,
+                mathDetail: `${analytics.mathCompleted}/5`,
                 chemDetail: `${analytics.chemCompleted}/8`,
                 physDetail: `${analytics.physCompleted}/9`,
               },
               {
                 label: 'Taxa de acertos',
+                math: analytics.mathAccuracyPct,
                 chem: analytics.chemAccuracyPct,
                 phys: analytics.physAccuracyPct,
+                mathDetail: analytics.mathAttemptsCount > 0 ? `${analytics.mathAccuracyPct}%` : '—',
                 chemDetail: analytics.chemAttemptsCount > 0 ? `${analytics.chemAccuracyPct}%` : '—',
                 physDetail: analytics.physAttemptsCount > 0 ? `${analytics.physAccuracyPct}%` : '—',
               },
               {
                 label: 'Subtópicos dominados',
+                math: analytics.mathMasteryPct,
                 chem: analytics.chemMasteryPct,
                 phys: analytics.physMasteryPct,
+                mathDetail: `${analytics.mathMasteryPct}%`,
                 chemDetail: `${analytics.chemMasteryPct}%`,
                 physDetail: `${analytics.physMasteryPct}%`,
               },
@@ -573,10 +885,19 @@ export function DashboardView({ state, onNavigate, onOpenStage }: DashboardViewP
                 <div className="flex items-center justify-between font-semibold text-[var(--color-text)]">
                   <span>{row.label}</span>
                   <span className="font-mono text-[11px] text-[var(--color-text-muted)] tabular-nums">
-                    Quím: {row.chemDetail} · Fís: {row.physDetail}
+                    Mat: {row.mathDetail} · Quím: {row.chemDetail} · Fís: {row.physDetail}
                   </span>
                 </div>
                 <div className="grid grid-cols-1 gap-1.5">
+                  <div className="flex items-center gap-2">
+                    <span className="w-12 text-[11px] font-semibold text-[var(--color-math)]">Mat</span>
+                    <div className="h-2.5 flex-1 overflow-hidden rounded-full bg-slate-100">
+                      <div
+                        className="h-full rounded-full bg-[var(--color-math)] transition-[width] duration-300"
+                        style={{ width: `${row.math}%` }}
+                      />
+                    </div>
+                  </div>
                   <div className="flex items-center gap-2">
                     <span className="w-12 text-[11px] font-semibold text-[var(--color-primary)]">Quím</span>
                     <div className="h-2.5 flex-1 overflow-hidden rounded-full bg-slate-100">
@@ -654,13 +975,13 @@ export function DashboardView({ state, onNavigate, onOpenStage }: DashboardViewP
           </div>
         </div>
 
-        {/* Mapa de Calor de Desempenho por Etapa (17 Etapas) */}
+        {/* Mapa de Calor de Desempenho por Etapa (22 Etapas) */}
         <div className="surface-card p-5 lg:col-span-6 space-y-4">
           <div className="flex items-start justify-between gap-2">
             <div>
               <h2 className="type-section-title flex items-center gap-2">
                 <TrendingUp className="h-4.5 w-4.5 text-[var(--color-secondary)]" aria-hidden="true" />
-                <span>Mapa de Calor por Etapa (Q1–Q8 / F1–F9)</span>
+                <span>Mapa de Calor (M1–M5 / Q1–Q8 / F1–F9)</span>
               </h2>
               <p className="text-xs text-[var(--color-text-muted)]">
                 Toque ou clique em uma célula para inspecionar acurácia e nota de avaliação.
@@ -669,7 +990,7 @@ export function DashboardView({ state, onNavigate, onOpenStage }: DashboardViewP
           </div>
 
           <div className="grid grid-cols-4 gap-2 sm:grid-cols-6">
-            {[...analytics.chemStageCells, ...analytics.physStageCells].map((cell) => {
+            {[...analytics.mathStageCells, ...analytics.chemStageCells, ...analytics.physStageCells].map((cell) => {
               const score = cell.bestEval ?? cell.accuracy;
               let toneCls = 'border-[var(--color-border)] bg-[var(--color-surface-muted)] text-[var(--color-text-muted)]';
               if (cell.completed || (score !== null && score >= 80)) {
@@ -683,9 +1004,11 @@ export function DashboardView({ state, onNavigate, onOpenStage }: DashboardViewP
                   'border-[var(--color-error-border)] bg-[var(--color-error-soft)] text-[var(--color-error-text)]';
               } else if (cell.unlocked) {
                 toneCls =
-                  cell.discipline === 'quimica'
-                    ? 'border-[var(--color-primary-border)] bg-[var(--color-primary-soft)] text-[var(--color-primary)]'
-                    : 'border-[var(--color-secondary-border)] bg-[var(--color-secondary-soft)] text-[var(--color-secondary)]';
+                  cell.discipline === 'matematica'
+                    ? 'border-[var(--color-math-border)] bg-[var(--color-math-soft)] text-[var(--color-math)]'
+                    : cell.discipline === 'quimica'
+                      ? 'border-[var(--color-primary-border)] bg-[var(--color-primary-soft)] text-[var(--color-primary)]'
+                      : 'border-[var(--color-secondary-border)] bg-[var(--color-secondary-soft)] text-[var(--color-secondary)]';
               }
 
               return (
@@ -709,7 +1032,12 @@ export function DashboardView({ state, onNavigate, onOpenStage }: DashboardViewP
             <div className="surface-inset flex flex-wrap items-center justify-between gap-2 p-3 text-xs">
               <div>
                 <p className="font-semibold text-[var(--color-text)]">
-                  {selectedHeatCell.discipline === 'quimica' ? 'Química' : 'Física'} · Etapa{' '}
+                  {selectedHeatCell.discipline === 'matematica'
+                    ? 'Matemática Básica'
+                    : selectedHeatCell.discipline === 'quimica'
+                      ? 'Química'
+                      : 'Física'}{' '}
+                  · {selectedHeatCell.discipline === 'matematica' ? 'Módulo' : 'Etapa'}{' '}
                   {selectedHeatCell.stageNumber}: {selectedHeatCell.title}
                 </p>
                 <p className="mt-0.5 text-[var(--color-text-muted)] tabular-nums">
@@ -718,15 +1046,13 @@ export function DashboardView({ state, onNavigate, onOpenStage }: DashboardViewP
                   {selectedHeatCell.bestEval !== null ? `${selectedHeatCell.bestEval}%` : '—'}
                 </p>
               </div>
-              {selectedHeatCell.unlocked && (
-                <button
-                  type="button"
-                  onClick={() => onOpenStage(selectedHeatCell.discipline, selectedHeatCell.stageNumber)}
-                  className="btn-secondary !min-h-9 text-xs"
-                >
-                  Abrir →
-                </button>
-              )}
+              <button
+                type="button"
+                onClick={() => onOpenStage(selectedHeatCell.discipline, selectedHeatCell.stageNumber)}
+                className="btn-secondary !min-h-9 text-xs"
+              >
+                Abrir →
+              </button>
             </div>
           ) : (
             <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-[11px] text-[var(--color-text-muted)]">
@@ -788,7 +1114,12 @@ export function DashboardView({ state, onNavigate, onOpenStage }: DashboardViewP
                         {item.subtopicTitle}
                       </p>
                       <p className="text-xs text-[var(--color-text-muted)]">
-                        {item.discipline === 'quimica' ? 'Química' : 'Física'} · Etapa {item.stageNumber} ·{' '}
+                        {item.discipline === 'matematica'
+                          ? 'Matemática'
+                          : item.discipline === 'quimica'
+                            ? 'Química'
+                            : 'Física'}{' '}
+                        · {item.discipline === 'matematica' ? `Módulo ${item.stageNumber}` : `Etapa ${item.stageNumber}`} ·{' '}
                         {item.wrongCount} erro(s)
                       </p>
                     </div>
@@ -824,10 +1155,10 @@ export function DashboardView({ state, onNavigate, onOpenStage }: DashboardViewP
               </p>
               <button
                 type="button"
-                onClick={() => onOpenStage('fisica', 1)}
+                onClick={() => onOpenStage('matematica', 1)}
                 className="btn-secondary w-full text-xs"
               >
-                Iniciar diagnóstico de Física
+                Iniciar Matemática Básica — Módulo 1
               </button>
             </div>
           ) : (
@@ -839,7 +1170,12 @@ export function DashboardView({ state, onNavigate, onOpenStage }: DashboardViewP
                       {item.subtopicTitle}
                     </p>
                     <p className="text-xs text-[var(--color-text-muted)]">
-                      {item.discipline === 'quimica' ? 'Química' : 'Física'} · Etapa {item.stageNumber}
+                      {item.discipline === 'matematica'
+                        ? 'Matemática'
+                        : item.discipline === 'quimica'
+                          ? 'Química'
+                          : 'Física'}{' '}
+                      · {item.discipline === 'matematica' ? `Módulo ${item.stageNumber}` : `Etapa ${item.stageNumber}`}
                     </p>
                   </div>
                   <button
@@ -872,7 +1208,7 @@ export function DashboardView({ state, onNavigate, onOpenStage }: DashboardViewP
 
           {analytics.recentAttempts.length === 0 ? (
             <p className="mt-4 text-xs text-[var(--color-text-muted)] leading-relaxed">
-              Seu histórico está zerado porque nenhuma questão foi respondida ainda. Comece pela Etapa 1 para construir seu registro real.
+              Seu histórico está zerado porque nenhuma questão foi respondida ainda. Comece pelo Módulo 1 de Matemática ou Etapa 1 para construir seu registro real.
             </p>
           ) : (
             <ul className="mt-3 divide-y divide-[var(--color-border)]">
@@ -883,7 +1219,12 @@ export function DashboardView({ state, onNavigate, onOpenStage }: DashboardViewP
                       {att.subtopicTitle}
                     </p>
                     <p className="text-xs text-[var(--color-text-muted)]">
-                      {att.discipline === 'quimica' ? 'Química' : 'Física'} · Etapa {att.stageNumber} ·{' '}
+                      {att.discipline === 'matematica'
+                        ? 'Matemática'
+                        : att.discipline === 'quimica'
+                          ? 'Química'
+                          : 'Física'}{' '}
+                      · {att.discipline === 'matematica' ? `Módulo ${att.stageNumber}` : `Etapa ${att.stageNumber}`} ·{' '}
                       {att.mode}
                     </p>
                   </div>
@@ -899,6 +1240,28 @@ export function DashboardView({ state, onNavigate, onOpenStage }: DashboardViewP
             </ul>
           )}
         </div>
+      </section>
+
+      {/* Próxima etapa: Matemática do edital (seção separada de M1–M5) */}
+      <section className="surface-card border-[var(--color-math-border)] bg-[var(--color-math-soft)]/35 p-5 sm:p-6 flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
+        <div className="space-y-1">
+          <p className="text-xs font-semibold text-[var(--color-math)]">
+            Próxima etapa: Matemática do edital · Conhecimentos Gerais
+          </p>
+          <p className="text-sm text-[var(--color-text-secondary)] max-w-3xl leading-relaxed">
+            A trilha <strong className="text-[var(--color-text)]">Matemática Básica (M1–M5)</strong> cobre os pré-requisitos de cálculo para Química e Física.
+            Conjuntos, funções, combinatória, probabilidade, estatística, matemática financeira e geometria (Transpetro 2026.3)
+            ficam separados na <strong className="text-[var(--color-text)]">Ponte &amp; Matriz dos Editais</strong>.
+          </p>
+        </div>
+        <button
+          type="button"
+          onClick={() => onNavigate('exam-bridge')}
+          className="btn-math text-xs shrink-0"
+        >
+          <GitBranch className="h-3.5 w-3.5" aria-hidden="true" />
+          <span>Abrir Matriz &amp; Ponte</span>
+        </button>
       </section>
 
       {/* Atalhos para Ferramentas Científicas */}
@@ -935,7 +1298,7 @@ export function DashboardView({ state, onNavigate, onOpenStage }: DashboardViewP
           <HelpCircle className="h-5 w-5 text-[var(--color-text-secondary)] shrink-0" aria-hidden="true" />
           <div>
             <p className="text-sm font-semibold text-[var(--color-text)]">Banco de Questões</p>
-            <p className="text-xs text-[var(--color-text-muted)]">Básico até nível CESGRANRIO</p>
+            <p className="text-xs text-[var(--color-text-muted)]">Mat, Quím e Fís até CESGRANRIO</p>
           </div>
         </button>
 

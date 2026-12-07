@@ -159,6 +159,7 @@ export function QuestionBankView({ state, onRecordAttempt }: QuestionBankViewPro
             className="input-control"
           >
             <option value="all">Todas as disciplinas</option>
+            <option value="matematica">Matemática Básica (5 módulos)</option>
             <option value="quimica">Química (8 etapas)</option>
             <option value="fisica">Física (9 etapas)</option>
           </select>
@@ -212,7 +213,7 @@ export function QuestionBankView({ state, onRecordAttempt }: QuestionBankViewPro
             <button
               type="button"
               onClick={resetAllFilters}
-              className="btn-secondary !min-h-10"
+              className="btn-secondary !min-h-11"
             >
               <RotateCcw className="h-3.5 w-3.5" aria-hidden="true" />
               <span>Limpar filtros</span>
@@ -248,38 +249,58 @@ export function QuestionBankView({ state, onRecordAttempt }: QuestionBankViewPro
 
             return (
               <article key={q.id} className="surface-card p-5 sm:p-6">
-                <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-[var(--color-text-muted)]">
-                  <div className="flex flex-wrap items-center gap-2">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="meta-inline">
                     <span
                       className={`font-semibold ${
-                        q.discipline === 'quimica'
-                          ? 'text-[var(--color-primary)]'
-                          : 'text-[var(--color-secondary)]'
+                        q.discipline === 'matematica'
+                          ? 'text-[var(--color-math)]'
+                          : q.discipline === 'quimica'
+                            ? 'text-[var(--color-primary)]'
+                            : 'text-[var(--color-secondary)]'
                       }`}
                     >
-                      {q.discipline === 'quimica' ? 'Química' : 'Física'} · Etapa {q.stageNumber}
+                      {q.discipline === 'matematica'
+                        ? 'Matemática Básica'
+                        : q.discipline === 'quimica'
+                          ? 'Química'
+                          : 'Física'}{' '}
+                      · {q.discipline === 'matematica' ? `Módulo ${q.stageNumber}` : `Etapa ${q.stageNumber}`}
                     </span>
                     <span aria-hidden="true">·</span>
                     <span className="font-semibold text-[var(--color-text)]">{q.subtopicTitle}</span>
                     <span aria-hidden="true">·</span>
                     <span>{LEVEL_LABELS[q.level]}</span>
+                    {q.skill && (
+                      <>
+                        <span aria-hidden="true">·</span>
+                        <span className="font-medium text-[var(--color-text-secondary)]">{q.skill}</span>
+                      </>
+                    )}
                   </div>
 
-                  <div className="flex items-center gap-3">
-                    {q.pdfReference && <span className="font-mono text-xs">{q.pdfReference}</span>}
+                  <div className="meta-inline">
+                    {q.sourceLabel && (
+                      <span className="font-medium text-[var(--color-text-secondary)]">{q.sourceLabel}</span>
+                    )}
+                    {q.sourceLabel && q.pdfReference && <span aria-hidden="true">·</span>}
+                    {q.pdfReference && <span className="font-mono text-xs tabular-nums">{q.pdfReference}</span>}
                     {pastAttempt && !answered && (
-                      <span
-                        className={`inline-flex items-center gap-1 font-mono text-xs font-semibold ${
-                          pastAttempt.isCorrect ? 'text-[var(--color-success)]' : 'text-[var(--color-error)]'
-                        }`}
-                      >
-                        {pastAttempt.isCorrect ? (
-                          <CheckCircle2 className="h-3.5 w-3.5" aria-hidden="true" />
-                        ) : (
-                          <XCircle className="h-3.5 w-3.5" aria-hidden="true" />
-                        )}
-                        <span>{pastAttempt.isCorrect ? 'Acertou antes' : 'Errou antes'}</span>
-                      </span>
+                      <>
+                        {(q.sourceLabel || q.pdfReference) && <span aria-hidden="true">·</span>}
+                        <span
+                          className={`inline-flex items-center gap-1 font-mono text-xs font-semibold ${
+                            pastAttempt.isCorrect ? 'text-[var(--color-success)]' : 'text-[var(--color-error)]'
+                          }`}
+                        >
+                          {pastAttempt.isCorrect ? (
+                            <CheckCircle2 className="h-3.5 w-3.5" aria-hidden="true" />
+                          ) : (
+                            <XCircle className="h-3.5 w-3.5" aria-hidden="true" />
+                          )}
+                          <span>{pastAttempt.isCorrect ? 'Acertou antes' : 'Errou antes'}</span>
+                        </span>
+                      </>
                     )}
                   </div>
                 </div>
@@ -343,7 +364,7 @@ export function QuestionBankView({ state, onRecordAttempt }: QuestionBankViewPro
                 </div>
 
                 {answered && (
-                  <div className="surface-inset mt-4 space-y-2.5 p-4 text-sm">
+                  <div className="surface-section mt-4 space-y-2.5 p-4 text-sm">
                     <div className="flex flex-wrap items-center justify-between gap-2">
                       <p
                         className={`font-bold ${
@@ -359,7 +380,7 @@ export function QuestionBankView({ state, onRecordAttempt }: QuestionBankViewPro
                       <button
                         type="button"
                         onClick={() => retryQuestion(q.id)}
-                        className="btn-secondary !min-h-10"
+                        className="btn-secondary !min-h-11"
                       >
                         <RotateCcw className="h-3.5 w-3.5" aria-hidden="true" />
                         <span>Refazer</span>

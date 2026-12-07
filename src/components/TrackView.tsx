@@ -3,11 +3,13 @@ import {
   AlertTriangle,
   ArrowRight,
   BookOpen,
+  Calculator,
   CheckCircle2,
   ClipboardCheck,
   Factory,
   FileText,
   FlaskConical,
+  HelpCircle,
   ListChecks,
   Lock,
   RefreshCw,
@@ -17,15 +19,24 @@ import {
   XCircle,
 } from 'lucide-react';
 import { CHEMISTRY_TRACK } from '../data/chemistryTrack';
+import { MATH_STAGE1_GUIDE, MATH_TRACK } from '../data/mathTrack';
 import { PHYSICS_TRACK } from '../data/physicsTrack';
 import {
   getDiagnosticQuestions,
+  getInitialMathDiagnosticQuestions,
   getPracticeQuestions,
   selectAdaptiveEvaluationQuestions,
 } from '../data/questionBank';
 import { getMapsForStage } from '../data/pdfMaps';
 import { aiTutorBridge } from '../store/useProgressStore';
-import { Discipline, Question, StageContent, StudentProgressState } from '../types';
+import {
+  Discipline,
+  ExamClassificationOrigin,
+  PriorityLevel,
+  Question,
+  StageContent,
+  StudentProgressState,
+} from '../types';
 import { LightboxMapItem, MapLightboxModal } from './MapLightboxModal';
 import { PackedMapImage } from './PackedMapImage';
 import { SVGDiagramViewer } from './SVGDiagramViewer';
@@ -38,6 +49,12 @@ interface TrackViewProps {
   initialStageNumber?: number;
   onMarkSubtopicStudied: (discipline: Discipline, stageNumber: number, subtopicId: string) => void;
   onCompleteDiagnostic: (discipline: Discipline, stageNumber: number, scorePercent: number) => void;
+  onCompleteMathInitialDiagnostic?: (params: {
+    scorePercent: number;
+    recommendedModules: number[];
+    weakSkills: string[];
+  }) => void;
+  onUnlockStage?: (discipline: Discipline, stageNumber: number) => void;
   onRecordAttempt: (attempt: {
     questionId: string;
     discipline: Discipline;
@@ -60,6 +77,25 @@ interface TrackViewProps {
   }) => { passed: boolean; scorePercent: number };
 }
 
+function PriorityTag({ label, level, origin }: { label: string; level: PriorityLevel; origin?: ExamClassificationOrigin }) {
+  const cls =
+    level === 'essencial'
+      ? 'text-[var(--color-success)]'
+      : level === 'importante'
+        ? 'text-[var(--color-secondary-vivid)]'
+        : 'text-[var(--color-text-muted)]';
+  const text = level === 'essencial' ? 'Essencial' : level === 'importante' ? 'Importante' : 'Complementar';
+  return (
+    <span
+      title={origin ? `${label} · Origem: ${origin}` : label}
+      className={`inline-flex items-center gap-1 text-[11px] font-semibold whitespace-nowrap ${cls}`}
+    >
+      <span>{label}:</span>
+      <span>{text}</span>
+    </span>
+  );
+}
+
 type StageSectionTab = 'all' | 'diagnostico' | 'teoria' | 'industria' | 'avaliacao';
 
 export function TrackView({
@@ -68,34 +104,63 @@ export function TrackView({
   initialStageNumber,
   onMarkSubtopicStudied,
   onCompleteDiagnostic,
+  onCompleteMathInitialDiagnostic,
+  onUnlockStage,
   onRecordAttempt,
   onRegisterGenerated,
   onSubmitEvaluation,
 }: TrackViewProps) {
-  const track: StageContent[] = discipline === 'quimica' ? CHEMISTRY_TRACK : PHYSICS_TRACK;
-  const stageMap = discipline === 'quimica' ? state.chemistryStages : state.physicsStages;
+  const track: StageContent[] =
+    discipline === 'matematica'
+      ? MATH_TRACK
+      : discipline === 'quimica'
+        ? CHEMISTRY_TRACK
+        : PHYSICS_TRACK;
+  const stageMap =
+    discipline === 'matematica'
+      ? state.mathStages
+      : discipline === 'quimica'
+        ? state.chemistryStages
+        : state.physicsStages;
 
+  const isMath = discipline === 'matematica';
   const isChem = discipline === 'quimica';
-  const accentBtn = isChem ? 'btn-primary' : 'btn-physics';
-  const accentText = isChem ? 'text-[var(--color-primary)]' : 'text-[var(--color-secondary)]';
-  const accentSoft = isChem
-    ? 'border-[var(--color-primary-border)] bg-[var(--color-primary-soft)]'
-    : 'border-[var(--color-secondary-border)] bg-[var(--color-secondary-soft)]';
+  const accentBtn = isMath ? 'btn-math' : isChem ? 'btn-primary' : 'btn-physics';
+  const accentText = isMath
+    ? 'text-[var(--color-math)]'
+    : isChem
+      ? 'text-[var(--color-primary)]'
+      : 'text-[var(--color-secondary)]';
+  const accentSoft = isMath
+    ? 'border-[var(--color-math-border)] bg-[var(--color-math-soft)]'
+    : isChem
+      ? 'border-[var(--color-primary-border)] bg-[var(--color-primary-soft)]'
+      : 'border-[var(--color-secondary-border)] bg-[var(--color-secondary-soft)]';
 
   const [activeStageNum, setActiveStageNum] = useState<number>(() => initialStageNumber ?? 1);
   const [sectionTab, setSectionTab] = useState<StageSectionTab>('diagnostico');
+  const [showInitialMathDiag, setShowInitialMathDiag] = useState<boolean>(
+    () => isMath && !state.mathInitialDiagnostic?.completed
+  );
+  const [initialMathAnswers, setInitialMathAnswers] = useState<
+    Record<string, 'A' | 'B' | 'C' | 'D' | 'E'>
+  >({});
+  const [openAltExp, setOpenAltExp] = useState<Record<string, boolean>>({});
 
   useEffect(() => {
-    if (initialStageNumber && stageMap[initialStageNumber]?.unlocked) {
+    if (initialStageNumber) {
       setActiveStageNum(initialStageNumber);
     }
-  }, [initialStageNumber, stageMap]);
+  }, [initialStageNumber]);
 
   const currentStage = useMemo(
     () => track.find((s) => s.stageNumber === activeStageNum) ?? track[0],
     [track, activeStageNum]
   );
   const currentProgress = stageMap[currentStage.stageNumber];
+  const isCurrentUnlocked = currentProgress?.unlocked ?? currentStage.stageNumber === 1;
+
+  const initialMathDiagQuestions = useMemo(() => getInitialMathDiagnosticQuestions(), []);
 
   const stageMaps = useMemo(
     () => getMapsForStage(discipline, currentStage.stageNumber),
@@ -276,22 +341,152 @@ export function TrackView({
     setEvalResult(null);
   };
 
+  const handleSelectInitialMathDiag = (q: Question, letter: 'A' | 'B' | 'C' | 'D' | 'E') => {
+    if (initialMathAnswers[q.id]) return;
+    const isCorrect = letter === q.correctLetter;
+    const next = { ...initialMathAnswers, [q.id]: letter };
+    setInitialMathAnswers(next);
+    onRecordAttempt({
+      questionId: q.id,
+      discipline: 'matematica',
+      stageNumber: q.stageNumber,
+      subtopicId: q.subtopicId,
+      subtopicTitle: q.subtopicTitle,
+      selectedLetter: letter,
+      correctLetter: q.correctLetter,
+      isCorrect,
+      mode: 'diagnostico',
+    });
+
+    if (Object.keys(next).length === initialMathDiagQuestions.length && onCompleteMathInitialDiagnostic) {
+      const wrongQs = initialMathDiagQuestions.filter((dq) => next[dq.id] !== dq.correctLetter);
+      const scorePercent = Math.round(
+        ((initialMathDiagQuestions.length - wrongQs.length) / initialMathDiagQuestions.length) * 100
+      );
+      const recommendedModules = Array.from(new Set(wrongQs.map((dq) => dq.stageNumber))).sort(
+        (a, b) => a - b
+      );
+      const weakSkills = Array.from(new Set(wrongQs.map((dq) => dq.skill || dq.subtopicTitle)));
+      onCompleteMathInitialDiagnostic({
+        scorePercent,
+        recommendedModules: recommendedModules.length > 0 ? recommendedModules : [1],
+        weakSkills,
+      });
+    }
+  };
+
   const showDiag = sectionTab === 'all' || sectionTab === 'diagnostico';
   const showTeoria = sectionTab === 'all' || sectionTab === 'teoria';
   const showIndustria = sectionTab === 'all' || sectionTab === 'industria';
   const showAvaliacao = sectionTab === 'all' || sectionTab === 'avaliacao';
+  const examFocus = state.examFocus ?? 'ambas';
 
   return (
     <div className="space-y-6">
+      {/* Diagnóstico Inicial de Matemática Básica (M1–M5) */}
+      {isMath && (
+        <section className="surface-card border-[var(--color-math-border)] p-5 sm:p-6">
+          <div className="flex flex-wrap items-start justify-between gap-3">
+            <div className="space-y-1">
+              <p className="type-eyebrow text-[var(--color-math)] flex items-center gap-1.5">
+                <Calculator className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>Triagem Rápida Opcional (M1–M5)</span>
+              </p>
+              <h2 className="type-section-title">
+                Diagnóstico Inicial de Matemática Básica
+              </h2>
+              <p className="text-xs text-[var(--color-text-secondary)] max-w-3xl">
+                Avalie em 9 questões seus fundamentos de aritmética, frações, potências, proporção/regra de três,
+                conversão de unidades e equações de 1º grau. O resultado recomenda e desbloqueia automaticamente os
+                módulos onde houver lacunas, sem bloquear Química ou Física.
+              </p>
+            </div>
+
+            <button
+              type="button"
+              onClick={() => setShowInitialMathDiag((v) => !v)}
+              className={showInitialMathDiag ? 'btn-secondary text-xs' : 'btn-math text-xs'}
+            >
+              {showInitialMathDiag
+                ? 'Ocultar diagnóstico'
+                : state.mathInitialDiagnostic?.completed
+                  ? 'Rever diagnóstico inicial'
+                  : 'Fazer diagnóstico inicial (9 q.)'}
+            </button>
+          </div>
+
+          {state.mathInitialDiagnostic?.completed && (
+            <div className="mt-4 rounded-xl border border-[var(--color-math-border)] bg-[var(--color-math-soft)] p-4 text-xs space-y-2">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="font-bold text-[var(--color-math)]">
+                  Resultado do Diagnóstico Inicial: {state.mathInitialDiagnostic.scorePercent}% de acerto
+                </span>
+                <div className="flex flex-wrap gap-1.5">
+                  {(state.mathInitialDiagnostic.recommendedModules.length > 0
+                    ? state.mathInitialDiagnostic.recommendedModules
+                    : [1]
+                  ).map((m) => (
+                    <button
+                      key={m}
+                      type="button"
+                      onClick={() => setActiveStageNum(m)}
+                      className="rounded-md bg-white px-2.5 py-1 font-semibold text-[var(--color-math)] border border-[var(--color-math-border)] hover:bg-violet-100 cursor-pointer"
+                    >
+                      Ir para Módulo M{m} →
+                    </button>
+                  ))}
+                </div>
+              </div>
+              {state.mathInitialDiagnostic.weakSkills.length > 0 ? (
+                <p className="text-[var(--color-text-secondary)]">
+                  <strong>Habilidades para reforçar primeiro:</strong>{' '}
+                  {state.mathInitialDiagnostic.weakSkills.join(' · ')}
+                </p>
+              ) : (
+                <p className="text-emerald-800 font-medium">
+                  Excelente base! Todos os pré-requisitos respondidos com acerto — avance livremente pelos módulos ou direto para Química e Física.
+                </p>
+              )}
+            </div>
+          )}
+
+          {showInitialMathDiag && (
+            <div className="mt-4 space-y-4 border-t border-[var(--color-border)] pt-4">
+              <div className="flex items-center justify-between text-xs text-[var(--color-text-muted)]">
+                <span>
+                  Responda às 9 questões de triagem ({Object.keys(initialMathAnswers).length}/
+                  {initialMathDiagQuestions.length} respondidas):
+                </span>
+              </div>
+              {initialMathDiagQuestions.map((q, idx) => (
+                <InlineQuestionCard
+                  key={`init-${q.id}`}
+                  index={idx + 1}
+                  question={q}
+                  selectedLetter={initialMathAnswers[q.id]}
+                  onSelect={(letter) => handleSelectInitialMathDiag(q, letter)}
+                />
+              ))}
+            </div>
+          )}
+        </section>
+      )}
+
       {/* Navegador de Etapas Progressivas */}
-      <section className="surface-card p-4 sm:p-5">
+      <section className="surface-card p-4 sm:p-5 space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-[var(--color-border)]">
           <div>
             <h1 className="type-page-title">
-              {isChem ? 'Trilha de Química (8 Etapas)' : 'Trilha de Física (9 Etapas)'}
+              {isMath
+                ? `${MATH_STAGE1_GUIDE.title} (${MATH_STAGE1_GUIDE.priority})`
+                : isChem
+                  ? 'Trilha de Química (8 Etapas)'
+                  : 'Trilha de Física (9 Etapas)'}
             </h1>
-            <p className="mt-1 text-xs text-[var(--color-text-muted)]">
-              Avanço bloqueado por padrão: atinja ≥ 80% na avaliação e escreva sua autoexplicação para liberar a próxima etapa.
+            <p className="mt-1 text-xs sm:text-sm text-[var(--color-text-muted)]">
+              {isMath
+                ? `Objetivo: ${MATH_STAGE1_GUIDE.objective} Meta sugerida: ≥ 80% + autoexplicação ou desbloqueio livre.`
+                : 'Avanço recomendado com ≥ 80% na avaliação e autoexplicação; você também pode desbloquear qualquer etapa para estudo livre.'}
             </p>
           </div>
           <span className={`font-mono text-xs font-semibold tabular-nums ${accentText}`}>
@@ -299,39 +494,77 @@ export function TrackView({
           </span>
         </div>
 
-        <div className="mt-3 grid grid-cols-2 gap-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5">
+        {isMath && (
+          <div className="surface-section border border-[var(--color-math-border)]/70 p-3.5 space-y-2.5">
+            <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+              <span className="font-semibold text-[var(--color-math)]">
+                6 competências essenciais ligadas aos módulos M1–M5
+              </span>
+              <span className="text-[var(--color-text-muted)]">
+                Clique em um tópico para ir direto ao módulo
+              </span>
+            </div>
+            <div className="flex flex-wrap gap-1.5">
+              {MATH_STAGE1_GUIDE.topics.map((topic) => {
+                const isSelectedTopic = currentStage.stageNumber === topic.moduleNumber;
+                return (
+                  <button
+                    key={topic.id}
+                    type="button"
+                    onClick={() => setActiveStageNum(topic.moduleNumber)}
+                    className={`inline-flex min-h-9 items-center gap-1.5 rounded-lg border px-2.5 py-1 text-xs font-medium transition cursor-pointer ${
+                      isSelectedTopic
+                        ? 'border-[var(--color-math)] bg-[var(--color-math)] text-white'
+                        : 'border-[var(--color-border)] bg-[var(--color-surface)] text-[var(--color-text-secondary)] hover:border-[var(--color-math-border)] hover:text-[var(--color-text)]'
+                    }`}
+                  >
+                    <span className="font-mono text-[11px] font-bold">{topic.moduleCode}</span>
+                    <span aria-hidden="true">·</span>
+                    <span>{topic.label}</span>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        )}
+
+        <div className="grid grid-cols-2 gap-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5">
           {track.map((st) => {
             const prog = stageMap[st.stageNumber];
             const isUnlocked = prog?.unlocked ?? st.stageNumber === 1;
             const isCompleted = prog?.completed ?? false;
             const isActive = st.stageNumber === currentStage.stageNumber;
+            const stagePrefix = isMath ? 'Módulo' : 'Etapa';
 
             return (
               <button
                 key={st.id}
                 type="button"
-                disabled={!isUnlocked}
-                onClick={() => isUnlocked && setActiveStageNum(st.stageNumber)}
-                className={`flex min-h-16 flex-col justify-between rounded-lg border p-2.5 text-left transition ${
-                  !isUnlocked
-                    ? 'border-[var(--color-border)] bg-[var(--color-surface-muted)] text-[var(--color-text-muted)] cursor-not-allowed opacity-70'
-                    : isActive
-                      ? `${accentSoft} ring-1 ${
-                          isChem ? 'ring-[var(--color-primary)]' : 'ring-[var(--color-secondary)]'
-                        } cursor-pointer`
-                      : 'border-[var(--color-border)] bg-[var(--color-surface)] hover:bg-[var(--color-surface-muted)] cursor-pointer'
+                onClick={() => setActiveStageNum(st.stageNumber)}
+                className={`flex min-h-16 flex-col justify-between rounded-lg border p-2.5 text-left transition cursor-pointer ${
+                  isActive
+                    ? `${accentSoft} ring-1 ${
+                        isMath
+                          ? 'ring-[var(--color-math)]'
+                          : isChem
+                            ? 'ring-[var(--color-primary)]'
+                            : 'ring-[var(--color-secondary)]'
+                      }`
+                    : !isUnlocked
+                      ? 'border-[var(--color-border)] bg-[var(--color-surface-muted)] text-[var(--color-text-muted)] opacity-85 hover:opacity-100'
+                      : 'border-[var(--color-border)] bg-[var(--color-surface)] hover:bg-[var(--color-surface-muted)]'
                 }`}
               >
                 <div className="flex items-center justify-between gap-1">
                   <span className="font-mono text-xs font-semibold tabular-nums">
-                    Etapa {st.stageNumber}
+                    {stagePrefix} {st.stageNumber}
                   </span>
                   {isCompleted ? (
                     <CheckCircle2 className="h-4 w-4 text-[var(--color-success)] shrink-0" aria-label="Concluída" />
                   ) : isUnlocked ? (
                     <Unlock className={`h-4 w-4 shrink-0 ${accentText}`} aria-label="Desbloqueada" />
                   ) : (
-                    <Lock className="h-4 w-4 text-[var(--color-text-muted)] shrink-0" aria-label="Bloqueada" />
+                    <Lock className="h-4 w-4 text-[var(--color-text-muted)] shrink-0" aria-label="Recomendado concluir anterior" />
                   )}
                 </div>
                 <p className="mt-1 line-clamp-2 text-xs font-medium leading-snug text-[var(--color-text)]">
@@ -343,24 +576,51 @@ export function TrackView({
         </div>
       </section>
 
+      {!isCurrentUnlocked && (
+        <section className="rounded-xl border border-amber-200 bg-amber-50 p-4 flex flex-wrap items-center justify-between gap-3 text-xs text-amber-900">
+          <div className="flex items-start gap-2">
+            <Lock className="h-4 w-4 shrink-0 mt-0.5 text-amber-700" aria-hidden="true" />
+            <div>
+              <p className="font-bold">
+                {isMath ? `Módulo ${currentStage.stageNumber}` : `Etapa ${currentStage.stageNumber}`} ainda está no modo recomendado de pré-requisito
+              </p>
+              <p className="mt-0.5">
+                O ideal é concluir {isMath ? `o Módulo ${currentStage.stageNumber - 1}` : `a Etapa ${currentStage.stageNumber - 1}`} com ≥ 80% + autoexplicação, mas você pode estudar ou desbloquear este conteúdo livremente agora.
+              </p>
+            </div>
+          </div>
+          {onUnlockStage && (
+            <button
+              type="button"
+              onClick={() => onUnlockStage(discipline, currentStage.stageNumber)}
+              className="btn-secondary !min-h-10 text-xs shrink-0"
+            >
+              <Unlock className="h-3.5 w-3.5" aria-hidden="true" />
+              <span>Desbloquear para estudo livre</span>
+            </button>
+          )}
+        </section>
+      )}
+
       {/* Cabeçalho da Etapa + Abas Internas de Navegação Guiada */}
-      <section className="surface-card p-5 sm:p-6 space-y-4">
+      <section className="surface-card p-5 sm:p-6 space-y-5">
         <div className="flex flex-wrap items-start justify-between gap-4">
           <div className="max-w-2xl">
             <p className={`text-xs font-semibold ${accentText}`}>
-              {isChem ? 'Química' : 'Física'} · Etapa {currentStage.stageNumber} de {track.length}
+              {isMath ? 'Matemática Básica' : isChem ? 'Química' : 'Física'} ·{' '}
+              {isMath ? 'Módulo' : 'Etapa'} {currentStage.stageNumber} de {track.length}
             </p>
             <h2 className="type-page-title mt-1">{currentStage.title}</h2>
             <p className="type-body mt-1">{currentStage.subtitle}</p>
           </div>
 
-          <div className="surface-inset p-3.5 text-xs text-[var(--color-text-secondary)] max-w-md">
+          <div className="surface-section p-3.5 text-xs text-[var(--color-text-secondary)] max-w-md">
             <p className="font-semibold text-[var(--color-text)]">Por que esta etapa vem agora?</p>
             <p className="mt-1 leading-relaxed">{currentStage.whyNow}</p>
           </div>
         </div>
 
-        <div className="surface-inset p-3.5 text-xs text-[var(--color-text-secondary)] space-y-3">
+        <div className="border-t border-[var(--color-border)] pt-4 text-xs text-[var(--color-text-secondary)] space-y-3">
           <div>
             <div className="flex items-center gap-1.5 font-semibold text-[var(--color-text)]">
               <FileText className="h-4 w-4 text-[var(--color-text-muted)]" aria-hidden="true" />
@@ -413,38 +673,115 @@ export function TrackView({
           />
         )}
 
-        {/* Checklist de Subtópicos */}
+        {/* Checklist de Subtópicos com Prioridade por Concurso e Explicação Alternativa */}
         <div>
           <p className="text-xs font-semibold text-[var(--color-text)] mb-2 flex items-center gap-1.5">
             <ListChecks className="h-4 w-4 text-[var(--color-text-muted)]" aria-hidden="true" />
             <span>Subtópicos da etapa (toque para registrar estudo):</span>
           </p>
-          <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+          <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
             {currentStage.subtopics.map((sub) => {
               const stat = state.subtopicStats[sub.id];
               const isMastered = stat?.status === 'dominado';
               const isStudied =
                 currentProgress?.studiedSubtopics.includes(sub.id) ||
                 (stat && stat.status !== 'nao_iniciado');
+              const isAltOpen = Boolean(openAltExp[sub.id]);
 
               return (
-                <button
+                <div
                   key={sub.id}
-                  type="button"
-                  onClick={() => onMarkSubtopicStudied(discipline, currentStage.stageNumber, sub.id)}
-                  className={`flex min-h-11 items-center justify-between gap-2 rounded-lg border px-3.5 py-2 text-left text-xs transition cursor-pointer ${
+                  className={`rounded-lg border px-3.5 py-2.5 text-xs transition ${
                     isMastered
                       ? 'border-[var(--color-success-border)] bg-[var(--color-success-soft)] text-[var(--color-success-text)]'
                       : isStudied
                         ? 'border-[var(--color-border-strong)] bg-[var(--color-surface-muted)] text-[var(--color-text)]'
-                        : 'border-[var(--color-border)] bg-[var(--color-surface)] text-[var(--color-text-secondary)] hover:bg-[var(--color-surface-muted)]'
+                        : 'border-[var(--color-border)] bg-[var(--color-surface)] text-[var(--color-text-secondary)]'
                   }`}
                 >
-                  <span className="font-medium">{sub.title}</span>
-                  <span className="font-mono text-xs font-semibold shrink-0">
-                    {isMastered ? 'Dominado' : isStudied ? 'Estudado' : 'Marcar'}
-                  </span>
-                </button>
+                  <div className="flex items-start justify-between gap-2">
+                    <button
+                      type="button"
+                      onClick={() => onMarkSubtopicStudied(discipline, currentStage.stageNumber, sub.id)}
+                      className="text-left font-medium hover:underline cursor-pointer flex-1"
+                    >
+                      {sub.title}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => onMarkSubtopicStudied(discipline, currentStage.stageNumber, sub.id)}
+                      className="font-mono text-xs font-semibold shrink-0 cursor-pointer"
+                    >
+                      {isMastered ? 'Dominado' : isStudied ? 'Estudado' : 'Marcar'}
+                    </button>
+                  </div>
+
+                  {(sub.priorityOperacao || sub.priorityDutos) && (
+                    <div className="mt-2 meta-inline">
+                      {sub.priorityOperacao && (examFocus === 'ambas' || examFocus === 'operacao') && (
+                        <PriorityTag
+                          label="Operação"
+                          level={sub.priorityOperacao}
+                          origin={sub.originOperacao}
+                        />
+                      )}
+                      {sub.priorityOperacao &&
+                        sub.priorityDutos &&
+                        examFocus === 'ambas' && <span aria-hidden="true">·</span>}
+                      {sub.priorityDutos && (examFocus === 'ambas' || examFocus === 'dutos') && (
+                        <PriorityTag
+                          label="Dutos/Term."
+                          level={sub.priorityDutos}
+                          origin={sub.originDutos}
+                        />
+                      )}
+                    </div>
+                  )}
+
+                  {sub.objective && (
+                    <p className="mt-1.5 text-[11px] text-[var(--color-text-muted)] leading-snug">
+                      <strong>Objetivo:</strong> {sub.objective}
+                      {sub.prerequisite ? ` · Base: ${sub.prerequisite}` : ''}
+                    </p>
+                  )}
+
+                  {sub.depthNote && (
+                    <p className="mt-1 text-[11px] text-[var(--color-text-muted)] italic leading-snug">
+                      {sub.depthNote}
+                    </p>
+                  )}
+
+                  {sub.secondExplanation && (
+                    <div className="mt-2">
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setOpenAltExp((prev) => ({ ...prev, [sub.id]: !prev[sub.id] }))
+                        }
+                        className="inline-flex items-center gap-1 text-[11px] font-semibold text-[var(--color-math)] hover:underline cursor-pointer"
+                      >
+                        <HelpCircle className="h-3.5 w-3.5" aria-hidden="true" />
+                        <span>
+                          {isAltOpen ? 'Ocultar explicação alternativa' : 'Não entendi — ver outro jeito de pensar'}
+                        </span>
+                      </button>
+
+                      {isAltOpen && (
+                        <div className="mt-1.5 rounded-md border border-[var(--color-math-border)] bg-white p-2.5 text-[11px] text-[var(--color-text-secondary)] space-y-1">
+                          <p className="font-semibold text-[var(--color-math)]">
+                            {sub.secondExplanation.triggerHint}
+                          </p>
+                          <p className="leading-relaxed">
+                            <ScienceText text={sub.secondExplanation.explanation} />
+                          </p>
+                          <p className="font-mono text-[11px] text-[var(--color-text)] bg-[var(--color-surface-muted)] p-1.5 rounded">
+                            <ScienceText text={sub.secondExplanation.example} />
+                          </p>
+                        </div>
+                      )}
+                    </div>
+                  )}
+                </div>
               );
             })}
           </div>
@@ -457,7 +794,7 @@ export function TrackView({
               [
                 { id: 'diagnostico', label: '1. Diagnóstico' },
                 { id: 'teoria', label: '2–4. Explicação & Exemplos' },
-                { id: 'industria', label: '5–8. Indústria, 3D & Pegadinhas' },
+                { id: 'industria', label: '5–8. Indústria, Modelo & Armadilhas' },
                 { id: 'avaliacao', label: '9–10. Fixação & Avaliação' },
                 { id: 'all', label: 'Ver tudo (10 passos)' },
               ] as const
@@ -470,9 +807,11 @@ export function TrackView({
                 onClick={() => setSectionTab(t.id)}
                 className={`min-h-10 rounded-lg border px-3 py-1.5 text-xs font-semibold transition cursor-pointer whitespace-nowrap shrink-0 ${
                   sectionTab === t.id
-                    ? isChem
-                      ? 'border-[var(--color-primary)] bg-[var(--color-primary)] text-white'
-                      : 'border-[var(--color-secondary)] bg-[var(--color-secondary)] text-white'
+                    ? isMath
+                      ? 'border-[var(--color-math)] bg-[var(--color-math)] text-white'
+                      : isChem
+                        ? 'border-[var(--color-primary)] bg-[var(--color-primary)] text-white'
+                        : 'border-[var(--color-secondary)] bg-[var(--color-secondary)] text-white'
                     : 'border-[var(--color-border-strong)] bg-[var(--color-surface)] text-[var(--color-text-secondary)] hover:bg-[var(--color-surface-muted)]'
                 }`}
               >
@@ -581,7 +920,11 @@ export function TrackView({
                       <li key={sIdx} className="flex items-start gap-2.5 leading-relaxed">
                         <span
                           className={`mt-0.5 inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-md font-mono text-[11px] font-bold text-white ${
-                            isChem ? 'bg-[var(--color-primary)]' : 'bg-[var(--color-secondary)]'
+                            isMath
+                              ? 'bg-[var(--color-math)]'
+                              : isChem
+                                ? 'bg-[var(--color-primary)]'
+                                : 'bg-[var(--color-secondary)]'
                           }`}
                         >
                           {sIdx + 1}
@@ -701,7 +1044,7 @@ export function TrackView({
           <section className="rounded-2xl border border-[var(--color-warning-border)] bg-[var(--color-warning-soft)] p-5 sm:p-6">
             <h3 className="type-section-title flex items-center gap-2 text-[var(--color-warning-text)]">
               <ShieldAlert className="h-4 w-4 text-[var(--color-warning)]" aria-hidden="true" />
-              <span>8. Pegadinhas clássicas da CESGRANRIO</span>
+              <span>{isMath ? '8. Erros comuns e armadilhas de prova' : '8. Pegadinhas clássicas da CESGRANRIO'}</span>
             </h3>
             <ul className="mt-3 space-y-2.5 text-sm text-[var(--color-warning-text)]">
               {currentStage.step8ExamTraps.map((trap, idx) => (
@@ -783,6 +1126,22 @@ export function TrackView({
                 {selfExplanation.trim().length}/25 caracteres mínimos exigidos
               </p>
             </div>
+
+            {currentStage.reviewChecklist && currentStage.reviewChecklist.length > 0 && (
+              <div className="mt-4 rounded-xl border border-[var(--color-border)] bg-[var(--color-surface-muted)] p-4">
+                <p className="text-xs font-bold uppercase tracking-wide text-[var(--color-text-secondary)]">
+                  Checklist de revisão antes de avançar
+                </p>
+                <ul className="mt-2 space-y-1 text-xs text-[var(--color-text-secondary)]">
+                  {currentStage.reviewChecklist.map((item, idx) => (
+                    <li key={idx} className="flex items-start gap-2">
+                      <CheckCircle2 className="h-3.5 w-3.5 text-[var(--color-success)] shrink-0 mt-0.5" aria-hidden="true" />
+                      <span>{item}</span>
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            )}
 
             <div className="mt-5 space-y-4">
               {evalQuestions.map((q, idx) => (
@@ -888,13 +1247,30 @@ function InlineQuestionCard({ index, question, selectedLetter, onSelect }: Inlin
 
   return (
     <div className="surface-inset p-4">
-      <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-[var(--color-text-muted)]">
-        <span className="font-mono font-semibold text-[var(--color-text)]">
-          Questão {index} · {question.subtopicTitle}
-        </span>
-        <span>
-          Nível: {question.level} {question.pdfReference ? `· ${question.pdfReference}` : ''}
-        </span>
+      <div className="meta-inline justify-between">
+        <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+          <span className="font-mono font-semibold text-[var(--color-text)]">
+            Questão {index} · {question.subtopicTitle}
+          </span>
+          {question.skill && (
+            <>
+              <span aria-hidden="true">·</span>
+              <span className="text-[var(--color-text-secondary)]">{question.skill}</span>
+            </>
+          )}
+        </div>
+        <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+          {question.sourceLabel && (
+            <>
+              <span className="text-[var(--color-text-secondary)]">{question.sourceLabel}</span>
+              <span aria-hidden="true">·</span>
+            </>
+          )}
+          <span>
+            Nível: {question.level}
+            {question.pdfReference ? ` · ${question.pdfReference}` : ''}
+          </span>
+        </div>
       </div>
 
       <p className="mt-2 text-sm sm:text-[15px] font-medium text-[var(--color-text)] leading-relaxed">

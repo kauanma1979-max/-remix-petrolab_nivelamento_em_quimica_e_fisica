@@ -3,10 +3,13 @@ import {
   Atom,
   BarChart3,
   BookOpen,
+  Calculator,
   CheckCircle2,
+  ChevronDown,
   Download,
   FileText,
   FlaskConical,
+  GitBranch,
   HelpCircle,
   Images,
   LayoutDashboard,
@@ -25,6 +28,7 @@ import {
 import { CorrelationsDashboardView } from './components/CorrelationsDashboardView';
 import { DashboardView } from './components/DashboardView';
 import { FormulasView } from './components/FormulasView';
+import { IndustrialBridgeView } from './components/IndustrialBridgeView';
 import { KnowledgeAtlasView } from './components/KnowledgeAtlasView';
 import { OfflineIndicator } from './components/OfflineIndicator';
 import { PerformanceView } from './components/PerformanceView';
@@ -36,9 +40,10 @@ import { VideosView } from './components/VideosView';
 import { VirtualLabView } from './components/VirtualLabView';
 import { VisualMapsView } from './components/VisualMapsView';
 import { CHEMISTRY_TRACK } from './data/chemistryTrack';
+import { MATH_TRACK } from './data/mathTrack';
 import { PHYSICS_TRACK } from './data/physicsTrack';
 import { useProgressStore } from './store/useProgressStore';
-import { Discipline, TabId } from './types';
+import { Discipline, TabId, VideoStudyStatus } from './types';
 
 type NavGroupId = 'overview' | 'tracks' | 'practice' | 'intelligence';
 
@@ -55,12 +60,14 @@ const NAV_ITEMS: {
   label: string;
   shortLabel: string;
   icon: typeof LayoutDashboard;
-  accent?: 'chem' | 'phys' | 'cyan';
+  accent?: 'math' | 'chem' | 'phys' | 'cyan';
 }[] = [
   { id: 'dashboard', group: 'overview', label: 'Painel de estudos', shortLabel: 'Painel', icon: LayoutDashboard },
   { id: 'atlas', group: 'overview', label: 'Atlas do Conhecimento', shortLabel: 'Atlas', icon: Network, accent: 'cyan' },
-  { id: 'chemistry', group: 'tracks', label: 'Trilha de Química', shortLabel: 'Química', icon: FlaskConical, accent: 'chem' },
-  { id: 'physics', group: 'tracks', label: 'Trilha de Física', shortLabel: 'Física', icon: Zap, accent: 'phys' },
+  { id: 'exam-bridge', group: 'overview', label: 'Ponte & Matriz Editais', shortLabel: 'Editais', icon: GitBranch, accent: 'cyan' },
+  { id: 'mathematics', group: 'tracks', label: 'Trilha de Matemática (M1–M5)', shortLabel: 'Matemática', icon: Calculator, accent: 'math' },
+  { id: 'chemistry', group: 'tracks', label: 'Trilha de Química (Q1–Q8)', shortLabel: 'Química', icon: FlaskConical, accent: 'chem' },
+  { id: 'physics', group: 'tracks', label: 'Trilha de Física (F1–F9)', shortLabel: 'Física', icon: Zap, accent: 'phys' },
   { id: 'maps', group: 'tracks', label: 'Mapas Visuais (PDF)', shortLabel: 'Mapas PDF', icon: Images, accent: 'chem' },
   { id: 'periodic-table', group: 'practice', label: 'Tabela Periódica 118', shortLabel: 'Tabela 118', icon: Atom, accent: 'chem' },
   { id: 'lab', group: 'practice', label: 'Laboratório Virtual', shortLabel: 'Laboratório', icon: TestTube2 },
@@ -74,15 +81,22 @@ const NAV_ITEMS: {
 export default function App() {
   const {
     state,
+    storageWarning,
+    dismissStorageWarning,
     setProfile,
+    setExamFocus,
     addStudySeconds,
     registerGeneratedQuestions,
     markSubtopicStudied,
     recordQuestionAttempt,
     completeDiagnostic,
+    completeMathInitialDiagnostic,
+    unlockStage,
     submitStageEvaluation,
     toggleVideoWatched,
+    setVideoTopicStatus,
     toggleFavoriteFormula,
+    toggleBridgeCompleted,
     recordPeriodicLearning,
     exportBackupJSON,
     importBackupJSON,
@@ -91,10 +105,12 @@ export default function App() {
   } = useProgressStore();
 
   const [activeTab, setActiveTab] = useState<TabId>('dashboard');
+  const [mathStageJump, setMathStageJump] = useState<number>(1);
   const [chemStageJump, setChemStageJump] = useState<number>(1);
   const [physStageJump, setPhysStageJump] = useState<number>(1);
   const [sidebarCollapsed, setSidebarCollapsed] = useState<boolean>(false);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+  const [utilitiesMenuOpen, setUtilitiesMenuOpen] = useState(false);
   const [showPdfModal, setShowPdfModal] = useState(false);
   const [showProfileModal, setShowProfileModal] = useState(false);
 
@@ -109,6 +125,7 @@ export default function App() {
   );
   const toastTimerRef = useRef<number | null>(null);
   const restoreInputRef = useRef<HTMLInputElement | null>(null);
+  const utilitiesMenuRef = useRef<HTMLDivElement | null>(null);
 
   const notify = useCallback(
     (message: string, undo?: { label: string; action: () => void }) => {
@@ -167,27 +184,43 @@ export default function App() {
     setProfileTarget(state.profile?.targetExam ?? 'Petrobras / Transpetro — CESGRANRIO');
   }, [state.profile]);
 
-  // Fechar modais/drawer com Escape
+  // Fechar modais/drawer/menu com Escape ou clique fora
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         setMobileMenuOpen(false);
+        setUtilitiesMenuOpen(false);
         setShowPdfModal(false);
         setShowProfileModal(false);
       }
     };
+    const onPointerDown = (e: MouseEvent) => {
+      if (
+        utilitiesMenuOpen &&
+        utilitiesMenuRef.current &&
+        !utilitiesMenuRef.current.contains(e.target as Node)
+      ) {
+        setUtilitiesMenuOpen(false);
+      }
+    };
     window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
-  }, []);
+    window.addEventListener('mousedown', onPointerDown);
+    return () => {
+      window.removeEventListener('keydown', onKeyDown);
+      window.removeEventListener('mousedown', onPointerDown);
+    };
+  }, [utilitiesMenuOpen]);
 
   // Cronômetro real de dedicação por disciplina
   useEffect(() => {
     const activeDisc: Discipline | null =
-      activeTab === 'chemistry' || activeTab === 'periodic-table'
-        ? 'quimica'
-        : activeTab === 'physics'
-          ? 'fisica'
-          : null;
+      activeTab === 'mathematics'
+        ? 'matematica'
+        : activeTab === 'chemistry' || activeTab === 'periodic-table'
+          ? 'quimica'
+          : activeTab === 'physics'
+            ? 'fisica'
+            : null;
     if (!activeDisc) return;
 
     const timer = window.setInterval(() => {
@@ -206,7 +239,10 @@ export default function App() {
   };
 
   const handleOpenStage = (discipline: Discipline, stageNumber: number) => {
-    if (discipline === 'quimica') {
+    if (discipline === 'matematica') {
+      setMathStageJump(stageNumber);
+      setActiveTab('mathematics');
+    } else if (discipline === 'quimica') {
       setChemStageJump(stageNumber);
       setActiveTab('chemistry');
     } else {
@@ -242,6 +278,22 @@ export default function App() {
     });
   };
 
+  const handleSetVideoTopicStatusWithFeedback = (topicId: string, status: VideoStudyStatus) => {
+    const previousStatus: VideoStudyStatus = state.videoTopicStatuses?.[topicId] ?? 'nao_iniciado';
+    if (previousStatus === status) return;
+    setVideoTopicStatus(topicId, status);
+    const label =
+      status === 'assistido'
+        ? 'Assunto marcado como assistido.'
+        : status === 'em_andamento'
+          ? 'Assunto marcado como em andamento.'
+          : 'Assunto voltou para não iniciado.';
+    notify(label, {
+      label: 'Desfazer',
+      action: () => setVideoTopicStatus(topicId, previousStatus),
+    });
+  };
+
   const handleToggleFavoriteWithFeedback = (formulaId: string) => {
     const wasFav = state.favoriteFormulaIds.includes(formulaId);
     toggleFavoriteFormula(formulaId);
@@ -254,9 +306,10 @@ export default function App() {
   const currentNav = NAV_ITEMS.find((n) => n.id === activeTab) ?? NAV_ITEMS[0];
 
   const completedStagesTotal =
+    Object.values(state.mathStages).filter((s) => s.completed).length +
     Object.values(state.chemistryStages).filter((s) => s.completed).length +
     Object.values(state.physicsStages).filter((s) => s.completed).length;
-  const totalStagesCount = CHEMISTRY_TRACK.length + PHYSICS_TRACK.length;
+  const totalStagesCount = MATH_TRACK.length + CHEMISTRY_TRACK.length + PHYSICS_TRACK.length;
   const overallStagePct = Math.round((completedStagesTotal / totalStagesCount) * 100);
   const totalAnsweredCount = state.attempts.length;
   const totalAccuracyPct =
@@ -274,8 +327,8 @@ export default function App() {
 
       <OfflineIndicator />
 
-      {/* Top Bar organizada em linha única */}
-      <header className="sticky top-0 z-30 h-15 border-b border-[var(--color-border)] bg-[var(--color-surface)] px-3 sm:px-5 flex items-center justify-between gap-3">
+      {/* Top Bar enxuta em linha única */}
+      <header className="sticky top-0 z-30 h-15 border-b border-[var(--color-border)] bg-[var(--color-surface)] px-3 sm:px-6 flex items-center justify-between gap-4 sm:gap-8">
         <div className="flex items-center gap-2.5 min-w-0">
           <button
             type="button"
@@ -303,7 +356,7 @@ export default function App() {
           <button
             type="button"
             onClick={() => handleNavigate('dashboard')}
-            className="flex items-center gap-2.5 text-left cursor-pointer min-w-0 rounded-lg py-1 lg:hidden"
+            className="flex items-center gap-2 text-left cursor-pointer min-w-0 rounded-lg py-1 lg:hidden"
           >
             <img src="/icon.svg" alt="PetroLab" className="h-7 w-7 rounded-md shrink-0" />
             <span className="font-display text-base font-extrabold tracking-tight text-[var(--color-text)] whitespace-nowrap shrink-0">
@@ -325,7 +378,7 @@ export default function App() {
           </div>
         </div>
 
-        <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
+        <div className="flex items-center gap-2 shrink-0">
           <input
             ref={restoreInputRef}
             type="file"
@@ -335,39 +388,72 @@ export default function App() {
             aria-label="Selecionar arquivo JSON para restaurar progresso"
           />
 
-          <button
-            type="button"
-            onClick={handleGlobalBackupDownload}
-            className="hidden sm:inline-flex btn-secondary min-h-10 px-3 text-xs"
-            aria-label="Fazer backup do progresso em JSON"
-            title="Baixar backup JSON do progresso"
-          >
-            <Download className="h-4 w-4 text-[var(--color-primary)]" aria-hidden="true" />
-            <span className="hidden lg:inline">Backup JSON</span>
-          </button>
-
-          <button
-            type="button"
-            onClick={() => restoreInputRef.current?.click()}
-            className="hidden sm:inline-flex btn-secondary min-h-10 px-3 text-xs"
-            aria-label="Restaurar progresso a partir de backup JSON"
-            title="Restaurar backup JSON"
-          >
-            <Upload className="h-4 w-4 text-[var(--color-secondary-vivid)]" aria-hidden="true" />
-            <span className="hidden lg:inline">Restaurar</span>
-          </button>
-
           <PWAInstallButton />
 
-          <button
-            type="button"
-            onClick={() => setShowPdfModal(true)}
-            className="btn-secondary min-h-10 px-3 text-xs"
-            aria-label="Abrir mapa de páginas do PDF"
-          >
-            <FileText className="h-4 w-4 text-[var(--color-text-muted)]" />
-            <span className="hidden md:inline">Mapa do PDF</span>
-          </button>
+          <div ref={utilitiesMenuRef} className="relative">
+            <button
+              type="button"
+              onClick={() => setUtilitiesMenuOpen((open) => !open)}
+              aria-expanded={utilitiesMenuOpen}
+              aria-haspopup="menu"
+              className="btn-secondary min-h-10 px-3 text-xs"
+              aria-label="Abrir opções de backup e mapa do PDF"
+            >
+              <FileText className="h-4 w-4 text-[var(--color-text-muted)]" aria-hidden="true" />
+              <span className="hidden sm:inline">Dados &amp; PDF</span>
+              <ChevronDown
+                className={`h-3.5 w-3.5 text-[var(--color-text-muted)] transition-transform ${
+                  utilitiesMenuOpen ? 'rotate-180' : ''
+                }`}
+                aria-hidden="true"
+              />
+            </button>
+
+            {utilitiesMenuOpen && (
+              <div
+                role="menu"
+                aria-label="Opções de dados e PDF"
+                className="absolute right-0 mt-2 w-60 rounded-xl border border-[var(--color-border)] bg-[var(--color-surface)] p-1.5 shadow-lg z-40"
+              >
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => {
+                    setUtilitiesMenuOpen(false);
+                    setShowPdfModal(true);
+                  }}
+                  className="flex w-full min-h-10 items-center gap-2.5 rounded-lg px-3 py-2 text-left text-xs font-semibold text-[var(--color-text)] hover:bg-[var(--color-surface-muted)] cursor-pointer"
+                >
+                  <FileText className="h-4 w-4 text-[var(--color-text-muted)] shrink-0" aria-hidden="true" />
+                  <span>Mapa do PDF (119 páginas)</span>
+                </button>
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => {
+                    setUtilitiesMenuOpen(false);
+                    handleGlobalBackupDownload();
+                  }}
+                  className="flex w-full min-h-10 items-center gap-2.5 rounded-lg px-3 py-2 text-left text-xs font-semibold text-[var(--color-text)] hover:bg-[var(--color-surface-muted)] cursor-pointer"
+                >
+                  <Download className="h-4 w-4 text-[var(--color-primary)] shrink-0" aria-hidden="true" />
+                  <span>Baixar backup JSON</span>
+                </button>
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => {
+                    setUtilitiesMenuOpen(false);
+                    restoreInputRef.current?.click();
+                  }}
+                  className="flex w-full min-h-10 items-center gap-2.5 rounded-lg px-3 py-2 text-left text-xs font-semibold text-[var(--color-text)] hover:bg-[var(--color-surface-muted)] cursor-pointer"
+                >
+                  <Upload className="h-4 w-4 text-[var(--color-secondary-vivid)] shrink-0" aria-hidden="true" />
+                  <span>Restaurar backup JSON</span>
+                </button>
+              </div>
+            )}
+          </div>
 
           <button
             type="button"
@@ -375,7 +461,7 @@ export default function App() {
             className="btn-secondary min-h-10 px-3 text-xs"
             aria-label="Configurar perfil do estudante"
           >
-            <User className="h-4 w-4 text-[var(--color-primary)]" />
+            <User className="h-4 w-4 text-[var(--color-primary)]" aria-hidden="true" />
             <span className="hidden sm:inline max-w-28 truncate">
               {state.profile?.name || 'Estudante'}
             </span>
@@ -405,7 +491,7 @@ export default function App() {
                   PetroLab
                 </p>
                 <p className="truncate text-[11px] font-medium text-[var(--color-sidebar-muted)]">
-                  Química &amp; Física · CESGRANRIO
+                  Mat, Quím &amp; Fís · Petrobras/Transpetro
                 </p>
               </div>
             )}
@@ -425,13 +511,15 @@ export default function App() {
                     const Icon = item.icon;
                     const isActive = activeTab === item.id;
                     const activeAccent =
-                      item.accent === 'chem'
-                        ? 'text-teal-300'
-                        : item.accent === 'phys'
-                          ? 'text-blue-300'
-                          : item.accent === 'cyan'
-                            ? 'text-cyan-300'
-                            : 'text-white';
+                      item.accent === 'math'
+                        ? 'text-violet-300'
+                        : item.accent === 'chem'
+                          ? 'text-teal-300'
+                          : item.accent === 'phys'
+                            ? 'text-blue-300'
+                            : item.accent === 'cyan'
+                              ? 'text-cyan-300'
+                              : 'text-white';
 
                     return (
                       <button
@@ -444,7 +532,7 @@ export default function App() {
                           sidebarCollapsed ? 'justify-center px-2' : ''
                         } ${
                           isActive
-                            ? 'bg-[var(--color-sidebar-active)] text-white font-semibold shadow-[inset_3px_0_0_0_#06b6d4]'
+                            ? 'bg-[var(--color-sidebar-active)] text-white font-semibold'
                             : 'text-[var(--color-sidebar-text)]/85 hover:bg-[var(--color-sidebar-surface)] hover:text-white'
                         }`}
                       >
@@ -545,7 +633,7 @@ export default function App() {
                             aria-current={isActive ? 'page' : undefined}
                             className={`flex w-full min-h-11 items-center gap-3 rounded-lg px-3 py-2 text-left text-sm cursor-pointer ${
                               isActive
-                                ? 'bg-[var(--color-sidebar-active)] font-semibold text-white shadow-[inset_3px_0_0_0_#06b6d4]'
+                                ? 'bg-[var(--color-sidebar-active)] font-semibold text-white'
                                 : 'text-[var(--color-sidebar-text)]/85 hover:bg-[var(--color-sidebar-surface)]'
                             }`}
                           >
@@ -591,12 +679,29 @@ export default function App() {
         {/* Área Principal + Rodapé Organizado */}
         <div className="flex flex-1 flex-col min-w-0">
           <main id="conteudo-principal" className="flex-1 p-4 sm:p-6 lg:p-8">
+            {storageWarning && (
+              <div
+                role="alert"
+                className="mx-auto mb-4 flex max-w-6xl items-center justify-between gap-3 rounded-xl border border-[var(--color-warning-border)] bg-[var(--color-warning-soft)] px-4 py-3 text-xs font-medium text-[var(--color-warning-text)]"
+              >
+                <span>{storageWarning}</span>
+                <button
+                  type="button"
+                  onClick={dismissStorageWarning}
+                  className="rounded-md px-2 py-1 font-semibold hover:bg-amber-200/50 cursor-pointer shrink-0"
+                >
+                  Dispensar
+                </button>
+              </div>
+            )}
+
             <div key={activeTab} className="mx-auto max-w-6xl animate-view-enter">
               {activeTab === 'dashboard' && (
                 <DashboardView
                   state={state}
                   onNavigate={handleNavigate}
                   onOpenStage={handleOpenStage}
+                  onSetExamFocus={setExamFocus}
                 />
               )}
 
@@ -605,6 +710,38 @@ export default function App() {
                   state={state}
                   onOpenStage={handleOpenStage}
                   onNavigate={handleNavigate}
+                />
+              )}
+
+              {activeTab === 'exam-bridge' && (
+                <IndustrialBridgeView
+                  examFocus={state.examFocus ?? 'ambas'}
+                  completedBridgeIds={state.completedBridgeIds ?? []}
+                  onSetExamFocus={setExamFocus}
+                  onToggleBridgeCompleted={(id) => {
+                    toggleBridgeCompleted(id);
+                    notify('Progresso da Ponte Industrial atualizado.');
+                  }}
+                  onNavigate={handleNavigate}
+                  onOpenStage={handleOpenStage}
+                />
+              )}
+
+              {activeTab === 'mathematics' && (
+                <TrackView
+                  discipline="matematica"
+                  state={state}
+                  initialStageNumber={mathStageJump}
+                  onMarkSubtopicStudied={(d, s, sub) => {
+                    markSubtopicStudied(d, s, sub);
+                    notify('Subtópico marcado como estudado.');
+                  }}
+                  onCompleteDiagnostic={completeDiagnostic}
+                  onCompleteMathInitialDiagnostic={completeMathInitialDiagnostic}
+                  onUnlockStage={unlockStage}
+                  onRecordAttempt={recordQuestionAttempt}
+                  onRegisterGenerated={registerGeneratedQuestions}
+                  onSubmitEvaluation={submitStageEvaluation}
                 />
               )}
 
@@ -618,6 +755,7 @@ export default function App() {
                     notify('Subtópico marcado como estudado.');
                   }}
                   onCompleteDiagnostic={completeDiagnostic}
+                  onUnlockStage={unlockStage}
                   onRecordAttempt={recordQuestionAttempt}
                   onRegisterGenerated={registerGeneratedQuestions}
                   onSubmitEvaluation={submitStageEvaluation}
@@ -634,6 +772,7 @@ export default function App() {
                     notify('Subtópico marcado como estudado.');
                   }}
                   onCompleteDiagnostic={completeDiagnostic}
+                  onUnlockStage={unlockStage}
                   onRecordAttempt={recordQuestionAttempt}
                   onRegisterGenerated={registerGeneratedQuestions}
                   onSubmitEvaluation={submitStageEvaluation}
@@ -656,7 +795,9 @@ export default function App() {
               {activeTab === 'videos' && (
                 <VideosView
                   watchedVideoIds={state.watchedVideoIds}
+                  videoTopicStatuses={state.videoTopicStatuses ?? {}}
                   onToggleWatched={handleToggleVideoWithFeedback}
+                  onSetTopicStatus={handleSetVideoTopicStatusWithFeedback}
                 />
               )}
 
@@ -705,7 +846,7 @@ export default function App() {
           <footer className="border-t border-[var(--color-border)] bg-[var(--color-surface)] px-4 py-4 sm:px-6 lg:px-8">
             <div className="mx-auto flex max-w-6xl flex-col gap-2 text-xs text-[var(--color-text-muted)] sm:flex-row sm:items-center sm:justify-between">
               <p>
-                <strong className="font-semibold text-[var(--color-text)]">PetroLab</strong> · Nivelamento em Química e Física (Petrobras / Transpetro — CESGRANRIO)
+                <strong className="font-semibold text-[var(--color-text)]">PetroLab</strong> · Nivelamento em Matemática Básica, Química e Física (Petrobras / Transpetro)
               </p>
               <div className="flex flex-wrap items-center gap-4">
                 <button
@@ -813,6 +954,12 @@ export default function App() {
             </div>
 
             <div className="mt-4 space-y-5 text-sm text-[var(--color-text-secondary)]">
+              <div className="rounded-lg border border-[var(--color-math-border)] bg-[var(--color-math-soft)] p-3 text-xs text-[var(--color-text-secondary)]">
+                <strong className="text-[var(--color-math)]">Nota sobre Matemática Básica (M1–M5):</strong> Os 5 módulos
+                de Matemática Básica funcionam como pré-requisito estruturado de cálculo antes de Química (Q1–Q8) e Física
+                (F1–F9). As 81 páginas visuais extraídas do PDF base cobrem os Módulos 03–10 de Química e Física.
+              </div>
+
               <div>
                 <h4 className="font-display text-sm font-bold text-[var(--color-primary)] mb-2">
                   Trilha de Química (8 Etapas vs PDF p. 88–106 e Refino p. 108–111)

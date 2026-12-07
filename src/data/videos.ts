@@ -1,6 +1,66 @@
-import { VideoResource } from '../types';
+import { Discipline, VideoCatalogTopic, VideoResource } from '../types';
+import { CHEMISTRY_VIDEO_TOPICS } from './videoCatalogChemistry';
+import { MATH_VIDEO_TOPICS } from './videoCatalogMath';
+import { PHYSICS_VIDEO_TOPICS } from './videoCatalogPhysics';
 
 export const VIDEO_RESOURCES: VideoResource[] = [
+  // MATEMÁTICA BÁSICA (M1–M5) — Khan Academy Brasil & YouTube Educacional
+  {
+    id: 'vid-m-operacoes',
+    discipline: 'matematica',
+    stageNumber: 1,
+    topic: 'Operações, sinais, frações e decimais',
+    title: 'Buscar no YouTube: Frações, decimais e jogo de sinais — Khan Academy Brasil',
+    channel: 'Khan Academy Brasil (Busca YouTube)',
+    url: 'https://www.youtube.com/results?search_query=Khan+Academy+Brasil+fra%C3%A7%C3%B5es+n%C3%BAmeros+decimais+sinais',
+    linkType: 'busca',
+    description: 'Revisão objetiva de operações básicas, inteiros com sinais, frações equivalentes e números decimais (Módulo M1).',
+  },
+  {
+    id: 'vid-m-potencias',
+    discipline: 'matematica',
+    stageNumber: 2,
+    topic: 'Potenciação, radiciação e notação científica',
+    title: 'Buscar no YouTube: Potências de 10 e notação científica — Matemática',
+    channel: 'YouTube Educacional (Busca)',
+    url: 'https://www.youtube.com/results?search_query=nota%C3%A7%C3%A3o+cient%C3%ADfica+propriedades+das+pot%C3%AAncias+aula',
+    linkType: 'busca',
+    description: 'Propriedades de potências, expoentes negativos, raízes e operações em notação científica (Módulo M2).',
+  },
+  {
+    id: 'vid-m-proporcao',
+    discipline: 'matematica',
+    stageNumber: 3,
+    topic: 'Razão, proporção, regra de três e porcentagem',
+    title: 'Buscar no YouTube: Regra de três simples direta e inversa e porcentagem',
+    channel: 'Khan Academy Brasil / YouTube Educacional (Busca)',
+    url: 'https://www.youtube.com/results?search_query=regra+de+tr%C3%AAs+direta+inversa+porcentagem+aula',
+    linkType: 'busca',
+    description: 'Identificação de grandezas direta e inversamente proporcionais, escala e variações percentuais (Módulo M3).',
+  },
+  {
+    id: 'vid-m-unidades',
+    discipline: 'matematica',
+    stageNumber: 4,
+    topic: 'Conversão de unidades e análise dimensional',
+    title: 'Buscar no YouTube: Conversão de unidades de volume, área, tempo e SI',
+    channel: 'YouTube Educacional (Busca)',
+    url: 'https://www.youtube.com/results?search_query=convers%C3%A3o+de+unidades+m3+litros+km%2Fh+m%2Fs+f%C3%ADsica',
+    linkType: 'busca',
+    description: 'Conversões práticas de m³ para L, cm²/m², velocidade (×/÷ 3,6), pressão e compatibilidade dimensional (Módulo M4).',
+  },
+  {
+    id: 'vid-m-equacoes',
+    discipline: 'matematica',
+    stageNumber: 5,
+    topic: 'Equações do 1º grau e isolamento de variáveis',
+    title: 'Buscar no YouTube: Equação do 1º grau e isolamento de variáveis em fórmulas',
+    channel: 'Khan Academy Brasil (Busca YouTube)',
+    url: 'https://www.youtube.com/results?search_query=Khan+Academy+Brasil+equa%C3%A7%C3%A3o+do+primeiro+grau+isolar+vari%C3%A1vel',
+    linkType: 'busca',
+    description: 'Princípio da equivalência, resolução com frações/parênteses e isolamento de variáveis em fórmulas (Módulo M5).',
+  },
+
   // QUÍMICA — Links diretos e buscas do YouTube
   {
     id: 'vid-q-modelos',
@@ -148,6 +208,17 @@ export const VIDEO_RESOURCES: VideoResource[] = [
     description: 'Densidade, pressão hidrostática (Stevin), Princípio de Pascal e Empuxo (PDF p. 64–65).',
   },
   {
+    id: 'vid-f-escoamento',
+    discipline: 'fisica',
+    stageNumber: 5,
+    topic: 'Vazão, continuidade, Reynolds e perda de carga em dutos',
+    title: 'Buscar no YouTube: Equação da continuidade, vazão e perda de carga em tubulações',
+    channel: 'YouTube Educacional (Busca)',
+    url: 'https://www.youtube.com/results?search_query=equa%C3%A7%C3%A3o+da+continuidade+vaz%C3%A3o+perda+de+carga+reynolds',
+    linkType: 'busca',
+    description: 'Vazão volumétrica/mássica, velocidade média, regime laminar/turbulento e perda de carga distribuída e localizada (PDF p. 66–67).',
+  },
+  {
     id: 'vid-f-termodinamica',
     discipline: 'fisica',
     stageNumber: 7,
@@ -177,3 +248,40 @@ export const KHAN_COMPLEMENTARY_SOURCE = {
   description:
     'Fonte complementar completa reunindo conteúdos sequenciais de Química e Física: átomos, tabela periódica, ligações, movimento, leis de Newton, energia, fluidos e termodinâmica.',
 };
+
+export const VIDEO_CATALOG_TOPICS: VideoCatalogTopic[] = [
+  ...MATH_VIDEO_TOPICS,
+  ...CHEMISTRY_VIDEO_TOPICS,
+  ...PHYSICS_VIDEO_TOPICS,
+];
+
+export const VIDEO_MODULES_META: {
+  discipline: Discipline;
+  moduleNumber: number;
+  moduleCode: 'M1' | 'M2' | 'M3' | 'M4' | 'M5';
+  title: string;
+}[] = [
+  { discipline: 'matematica', moduleNumber: 1, moduleCode: 'M1', title: 'M1 — Operações básicas, números e frações' },
+  { discipline: 'matematica', moduleNumber: 2, moduleCode: 'M2', title: 'M2 — Potenciação, radiciação e notação científica' },
+  { discipline: 'matematica', moduleNumber: 3, moduleCode: 'M3', title: 'M3 — Razão, proporção e regra de três' },
+  { discipline: 'matematica', moduleNumber: 4, moduleCode: 'M4', title: 'M4 — Conversão de unidades' },
+  { discipline: 'matematica', moduleNumber: 5, moduleCode: 'M5', title: 'M5 — Equações e manipulação de fórmulas' },
+  { discipline: 'quimica', moduleNumber: 1, moduleCode: 'M1', title: 'M1 — Fundamentos da Química' },
+  { discipline: 'quimica', moduleNumber: 2, moduleCode: 'M2', title: 'M2 — Química Inorgânica' },
+  { discipline: 'quimica', moduleNumber: 3, moduleCode: 'M3', title: 'M3 — Estequiometria' },
+  { discipline: 'quimica', moduleNumber: 4, moduleCode: 'M4', title: 'M4 — Soluções e Físico-Química' },
+  { discipline: 'quimica', moduleNumber: 5, moduleCode: 'M5', title: 'M5 — Oxirredução e Química Orgânica' },
+  { discipline: 'fisica', moduleNumber: 1, moduleCode: 'M1', title: 'M1 — Fundamentos e Cinemática' },
+  { discipline: 'fisica', moduleNumber: 2, moduleCode: 'M2', title: 'M2 — Mecânica' },
+  { discipline: 'fisica', moduleNumber: 3, moduleCode: 'M3', title: 'M3 — Hidrostática e Mecânica dos Fluidos' },
+  { discipline: 'fisica', moduleNumber: 4, moduleCode: 'M4', title: 'M4 — Termologia e Termodinâmica' },
+  { discipline: 'fisica', moduleNumber: 5, moduleCode: 'M5', title: 'M5 — Eletricidade e Eletromagnetismo' },
+];
+
+export function buildYouTubeSearchUrl(query: string): string {
+  const normalized = query.trim();
+  if (!normalized) {
+    return 'https://www.youtube.com';
+  }
+  return `https://www.youtube.com/results?search_query=${encodeURIComponent(normalized)}`;
+}

@@ -4,14 +4,18 @@ import {
   AttemptRecord,
   Discipline,
   EvaluationRecord,
+  ExamFocus,
   LearningModeResult,
   MasteryStatus,
+  StageContent,
   StageProgress,
   StudentProfile,
   StudentProgressState,
   SubtopicStats,
+  VideoStudyStatus,
 } from '../types';
 import { CHEMISTRY_TRACK } from '../data/chemistryTrack';
+import { MATH_TRACK } from '../data/mathTrack';
 import { PHYSICS_TRACK } from '../data/physicsTrack';
 
 const STORAGE_KEY = 'petrolab_nivelamento_v1';
@@ -19,6 +23,20 @@ const LEGACY_STORAGE_KEY = 'petralab_nivelamento_v1';
 const IDB_NAME = 'petrolab_db';
 const IDB_STORE = 'progress_backup';
 const IDB_KEY = 'state_v1';
+
+type StageMapKey = 'mathStages' | 'chemistryStages' | 'physicsStages';
+
+function stageKeyForDiscipline(discipline: Discipline): StageMapKey {
+  if (discipline === 'matematica') return 'mathStages';
+  if (discipline === 'quimica') return 'chemistryStages';
+  return 'physicsStages';
+}
+
+function trackForDiscipline(discipline: Discipline): StageContent[] {
+  if (discipline === 'matematica') return MATH_TRACK;
+  if (discipline === 'quimica') return CHEMISTRY_TRACK;
+  return PHYSICS_TRACK;
+}
 
 function createInitialStageProgress(unlocked: boolean): StageProgress {
   return {
@@ -36,6 +54,11 @@ function createInitialStageProgress(unlocked: boolean): StageProgress {
 }
 
 export function createDefaultState(): StudentProgressState {
+  const mathStages: Record<number, StageProgress> = {};
+  MATH_TRACK.forEach((stage) => {
+    mathStages[stage.stageNumber] = createInitialStageProgress(stage.stageNumber === 1);
+  });
+
   const chemistryStages: Record<number, StageProgress> = {};
   CHEMISTRY_TRACK.forEach((stage) => {
     chemistryStages[stage.stageNumber] = createInitialStageProgress(stage.stageNumber === 1);
@@ -47,7 +70,7 @@ export function createDefaultState(): StudentProgressState {
   });
 
   const subtopicStats: Record<string, SubtopicStats> = {};
-  [...CHEMISTRY_TRACK, ...PHYSICS_TRACK].forEach((stage) => {
+  [...MATH_TRACK, ...CHEMISTRY_TRACK, ...PHYSICS_TRACK].forEach((stage) => {
     stage.subtopics.forEach((sub) => {
       subtopicStats[sub.id] = {
         subtopicId: sub.id,
@@ -67,6 +90,8 @@ export function createDefaultState(): StudentProgressState {
 
   return {
     profile: null,
+    examFocus: 'ambas',
+    mathStages,
     chemistryStages,
     physicsStages,
     attempts: [],
@@ -74,65 +99,107 @@ export function createDefaultState(): StudentProgressState {
     subtopicStats,
     generatedQuestionIds: [],
     watchedVideoIds: [],
+    videoTopicStatuses: {},
     favoriteFormulaIds: [],
+    completedBridgeIds: [],
+    mathInitialDiagnostic: {
+      completed: false,
+      scorePercent: null,
+      recommendedModules: [],
+      weakSkills: [],
+      completedAt: null,
+    },
     studySeconds: {
+      matematica: 0,
       quimica: 0,
       fisica: 0,
     },
     periodicLearningStats: [],
     lastRecommended: {
-      discipline: 'quimica',
+      discipline: 'matematica',
       stageNumber: 1,
     },
   };
 }
 
-function normalizeLoadedState(raw: Partial<StudentProgressState> | null): StudentProgressState {
+function normalizeVideoTopicStatuses(
+  raw: unknown
+): Record<string, VideoStudyStatus> {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {};
+  const result: Record<string, VideoStudyStatus> = {};
+  Object.entries(raw as Record<string, unknown>).forEach(([key, val]) => {
+    if (val === 'nao_iniciado' || val === 'em_andamento' || val === 'assistido') {
+      result[key] = val;
+    }
+  });
+  return result;
+}
+
+export function normalizeLoadedState(raw: Partial<StudentProgressState> | null): StudentProgressState {
   const defaults = createDefaultState();
   if (!raw) return defaults;
 
-  const mergedChem: Record<number, StageProgress> = { ...defaults.chemistryStages };
-  if (raw.chemistryStages) {
-    Object.keys(defaults.chemistryStages).forEach((k) => {
-      const num = Number(k);
-      if (raw.chemistryStages?.[num]) {
-        mergedChem[num] = {
-          ...defaults.chemistryStages[num],
-          ...raw.chemistryStages[num],
-        };
-      }
-    });
-  }
-  mergedChem[1].unlocked = true;
+  const mergeStages = (
+    defaultMap: Record<number, StageProgress>,
+    rawMap?: Record<number, StageProgress>
+  ): Record<number, StageProgress> => {
+    const merged: Record<number, StageProgress> = { ...defaultMap };
+    if (rawMap && typeof rawMap === 'object') {
+      Object.keys(defaultMap).forEach((k) => {
+        const num = Number(k);
+        if (rawMap[num]) {
+          merged[num] = {
+            ...defaultMap[num],
+            ...rawMap[num],
+          };
+        }
+      });
+    }
+    if (merged[1]) {
+      merged[1].unlocked = true;
+    }
+    return merged;
+  };
 
-  const mergedPhys: Record<number, StageProgress> = { ...defaults.physicsStages };
-  if (raw.physicsStages) {
-    Object.keys(defaults.physicsStages).forEach((k) => {
-      const num = Number(k);
-      if (raw.physicsStages?.[num]) {
-        mergedPhys[num] = {
-          ...defaults.physicsStages[num],
-          ...raw.physicsStages[num],
-        };
-      }
-    });
-  }
-  mergedPhys[1].unlocked = true;
+  const mergedMath = mergeStages(defaults.mathStages, raw.mathStages);
+  const mergedChem = mergeStages(defaults.chemistryStages, raw.chemistryStages);
+  const mergedPhys = mergeStages(defaults.physicsStages, raw.physicsStages);
 
   const mergedSubtopics: Record<string, SubtopicStats> = { ...defaults.subtopicStats };
-  if (raw.subtopicStats) {
-    Object.keys(defaults.subtopicStats).forEach((subId) => {
-      if (raw.subtopicStats?.[subId]) {
-        mergedSubtopics[subId] = {
-          ...defaults.subtopicStats[subId],
-          ...raw.subtopicStats[subId],
-        };
+  if (raw.subtopicStats && typeof raw.subtopicStats === 'object') {
+    // Preserva quaisquer chaves históricas mesmo além dos padrões atuais
+    Object.keys(raw.subtopicStats).forEach((subId) => {
+      const existing = raw.subtopicStats?.[subId];
+      if (existing) {
+        mergedSubtopics[subId] = defaults.subtopicStats[subId]
+          ? { ...defaults.subtopicStats[subId], ...existing }
+          : existing;
       }
     });
   }
+
+  const rawStudy = (raw.studySeconds ?? {}) as Partial<StudentProgressState['studySeconds']>;
+  const safeStudySeconds = {
+    matematica: typeof rawStudy.matematica === 'number' && Number.isFinite(rawStudy.matematica) ? rawStudy.matematica : 0,
+    quimica: typeof rawStudy.quimica === 'number' && Number.isFinite(rawStudy.quimica) ? rawStudy.quimica : 0,
+    fisica: typeof rawStudy.fisica === 'number' && Number.isFinite(rawStudy.fisica) ? rawStudy.fisica : 0,
+  };
+
+  // Se o usuário já tinha progresso salvo (Química/Física), preserva integralmente sua recomendação anterior
+  const preservedLastRecommended =
+    raw.lastRecommended &&
+    (raw.lastRecommended.discipline === 'matematica' ||
+      raw.lastRecommended.discipline === 'quimica' ||
+      raw.lastRecommended.discipline === 'fisica')
+      ? raw.lastRecommended
+      : raw.chemistryStages || raw.physicsStages
+        ? { discipline: 'quimica' as Discipline, stageNumber: 1 }
+        : defaults.lastRecommended;
 
   return {
     profile: raw.profile ?? null,
+    examFocus: raw.examFocus ?? 'ambas',
+    mathStages: mergedMath,
     chemistryStages: mergedChem,
     physicsStages: mergedPhys,
     attempts: Array.isArray(raw.attempts) ? raw.attempts : [],
@@ -140,41 +207,65 @@ function normalizeLoadedState(raw: Partial<StudentProgressState> | null): Studen
     subtopicStats: mergedSubtopics,
     generatedQuestionIds: Array.isArray(raw.generatedQuestionIds) ? raw.generatedQuestionIds : [],
     watchedVideoIds: Array.isArray(raw.watchedVideoIds) ? raw.watchedVideoIds : [],
+    videoTopicStatuses: normalizeVideoTopicStatuses(raw.videoTopicStatuses),
     favoriteFormulaIds: Array.isArray(raw.favoriteFormulaIds) ? raw.favoriteFormulaIds : [],
-    studySeconds: raw.studySeconds ?? { quimica: 0, fisica: 0 },
+    completedBridgeIds: Array.isArray(raw.completedBridgeIds) ? raw.completedBridgeIds : [],
+    mathInitialDiagnostic: raw.mathInitialDiagnostic
+      ? { ...defaults.mathInitialDiagnostic!, ...raw.mathInitialDiagnostic }
+      : defaults.mathInitialDiagnostic,
+    studySeconds: safeStudySeconds,
     periodicLearningStats: Array.isArray(raw.periodicLearningStats) ? raw.periodicLearningStats : [],
-    lastRecommended: raw.lastRecommended ?? { discipline: 'quimica', stageNumber: 1 },
+    lastRecommended: preservedLastRecommended,
   };
 }
 
-function loadFromLocalStorage(): StudentProgressState {
+function loadFromLocalStorage(): { state: StudentProgressState; warning: string | null } {
   try {
     const raw = localStorage.getItem(STORAGE_KEY) || localStorage.getItem(LEGACY_STORAGE_KEY);
-    if (!raw) return createDefaultState();
-    return normalizeLoadedState(JSON.parse(raw));
+    if (!raw) return { state: createDefaultState(), warning: null };
+    const parsed = JSON.parse(raw) as Partial<StudentProgressState> | null;
+    if (!parsed || typeof parsed !== 'object') {
+      return {
+        state: createDefaultState(),
+        warning: 'Dados locais antigos estavam ilegíveis; estado inicial seguro carregado sem apagar backups.',
+      };
+    }
+    return { state: normalizeLoadedState(parsed), warning: null };
   } catch {
-    return createDefaultState();
+    return {
+      state: createDefaultState(),
+      warning: 'Não foi possível ler o armazenamento local (localStorage). Tente restaurar um backup JSON se necessário.',
+    };
   }
 }
 
-async function saveToIndexedDB(state: StudentProgressState) {
-  if (typeof indexedDB === 'undefined') return;
-  try {
-    const req = indexedDB.open(IDB_NAME, 1);
-    req.onupgradeneeded = () => {
-      const db = req.result;
-      if (!db.objectStoreNames.contains(IDB_STORE)) {
-        db.createObjectStore(IDB_STORE);
-      }
-    };
-    req.onsuccess = () => {
-      const db = req.result;
-      const tx = db.transaction(IDB_STORE, 'readwrite');
-      tx.objectStore(IDB_STORE).put(state, IDB_KEY);
-    };
-  } catch {
-    // IndexedDB opcional (localStorage já persiste)
-  }
+async function saveToIndexedDB(state: StudentProgressState): Promise<boolean> {
+  if (typeof indexedDB === 'undefined') return true;
+  return new Promise((resolve) => {
+    try {
+      const req = indexedDB.open(IDB_NAME, 1);
+      req.onupgradeneeded = () => {
+        const db = req.result;
+        if (!db.objectStoreNames.contains(IDB_STORE)) {
+          db.createObjectStore(IDB_STORE);
+        }
+      };
+      req.onsuccess = () => {
+        try {
+          const db = req.result;
+          const tx = db.transaction(IDB_STORE, 'readwrite');
+          tx.objectStore(IDB_STORE).put(state, IDB_KEY);
+          tx.oncomplete = () => resolve(true);
+          tx.onerror = () => resolve(false);
+        } catch {
+          resolve(false);
+        }
+      };
+      req.onerror = () => resolve(false);
+    } catch {
+      resolve(false);
+    }
+  });
 }
 
 async function loadFromIndexedDB(): Promise<StudentProgressState | null> {
@@ -189,13 +280,17 @@ async function loadFromIndexedDB(): Promise<StudentProgressState | null> {
         }
       };
       req.onsuccess = () => {
-        const db = req.result;
-        const tx = db.transaction(IDB_STORE, 'readonly');
-        const getReq = tx.objectStore(IDB_STORE).get(IDB_KEY);
-        getReq.onsuccess = () => {
-          resolve(getReq.result ? normalizeLoadedState(getReq.result) : null);
-        };
-        getReq.onerror = () => resolve(null);
+        try {
+          const db = req.result;
+          const tx = db.transaction(IDB_STORE, 'readonly');
+          const getReq = tx.objectStore(IDB_STORE).get(IDB_KEY);
+          getReq.onsuccess = () => {
+            resolve(getReq.result ? normalizeLoadedState(getReq.result) : null);
+          };
+          getReq.onerror = () => resolve(null);
+        } catch {
+          resolve(null);
+        }
       };
       req.onerror = () => resolve(null);
     } catch {
@@ -222,7 +317,8 @@ function computeStatus(stats: SubtopicStats): MasteryStatus {
 export const aiTutorBridge: AITutorBridge = {
   isConfigured: false,
   async generateTargetedFeedback({ discipline, stageNumber, weakSubtopics, studentExplanation }) {
-    const discName = discipline === 'quimica' ? 'Química' : 'Física';
+    const discName =
+      discipline === 'matematica' ? 'Matemática' : discipline === 'quimica' ? 'Química' : 'Física';
     const weakText =
       weakSubtopics.length > 0
         ? `Subtópicos prioritários para revisão imediata: ${weakSubtopics.join(', ')}.`
@@ -236,7 +332,9 @@ export const aiTutorBridge: AITutorBridge = {
 };
 
 export function useProgressStore() {
-  const [state, setState] = useState<StudentProgressState>(() => loadFromLocalStorage());
+  const [initialLoad] = useState(() => loadFromLocalStorage());
+  const [state, setState] = useState<StudentProgressState>(initialLoad.state);
+  const [storageWarning, setStorageWarning] = useState<string | null>(initialLoad.warning);
 
   // Hidrata do IndexedDB caso localStorage esteja vazio (ex.: cache limpo parcialmente)
   useEffect(() => {
@@ -254,16 +352,31 @@ export function useProgressStore() {
   }, []);
 
   useEffect(() => {
+    const serialized = JSON.stringify(state);
     try {
-      localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
+      localStorage.setItem(STORAGE_KEY, serialized);
     } catch {
-      // Ignora erro de quota
+      setStorageWarning(
+        'Limite de armazenamento local atingido (QuotaExceededError). Exporte seu backup JSON para não perder alterações.'
+      );
     }
-    saveToIndexedDB(state);
+    void saveToIndexedDB(state).then((ok) => {
+      if (!ok && typeof indexedDB !== 'undefined') {
+        setStorageWarning((prev) =>
+          prev ?? 'Aviso: não foi possível espelhar no IndexedDB; mantenha um backup JSON exportado.'
+        );
+      }
+    });
   }, [state]);
+
+  const dismissStorageWarning = useCallback(() => setStorageWarning(null), []);
 
   const setProfile = useCallback((profile: StudentProfile | null) => {
     setState((prev) => ({ ...prev, profile }));
+  }, []);
+
+  const setExamFocus = useCallback((examFocus: ExamFocus) => {
+    setState((prev) => ({ ...prev, examFocus }));
   }, []);
 
   const addStudySeconds = useCallback((discipline: Discipline, seconds: number) => {
@@ -271,7 +384,7 @@ export function useProgressStore() {
       ...prev,
       studySeconds: {
         ...prev.studySeconds,
-        [discipline]: prev.studySeconds[discipline] + seconds,
+        [discipline]: (prev.studySeconds[discipline] ?? 0) + seconds,
       },
     }));
   }, []);
@@ -311,7 +424,7 @@ export function useProgressStore() {
   const markSubtopicStudied = useCallback(
     (discipline: Discipline, stageNumber: number, subtopicId: string) => {
       setState((prev) => {
-        const key = discipline === 'quimica' ? 'chemistryStages' : 'physicsStages';
+        const key = stageKeyForDiscipline(discipline);
         const stages = prev[key];
         const stage = stages[stageNumber];
         if (!stage) return prev;
@@ -374,7 +487,7 @@ export function useProgressStore() {
           nextSubtopics[attempt.subtopicId] = updated;
         }
 
-        const key = attempt.discipline === 'quimica' ? 'chemistryStages' : 'physicsStages';
+        const key = stageKeyForDiscipline(attempt.discipline);
         const stages = { ...prev[key] };
         const stage = stages[attempt.stageNumber];
         if (stage) {
@@ -412,7 +525,7 @@ export function useProgressStore() {
   const completeDiagnostic = useCallback(
     (discipline: Discipline, stageNumber: number, scorePercent: number) => {
       setState((prev) => {
-        const key = discipline === 'quimica' ? 'chemistryStages' : 'physicsStages';
+        const key = stageKeyForDiscipline(discipline);
         const stages = prev[key];
         const stage = stages[stageNumber];
         if (!stage) return prev;
@@ -433,6 +546,60 @@ export function useProgressStore() {
     },
     []
   );
+
+  const completeMathInitialDiagnostic = useCallback(
+    (params: { scorePercent: number; recommendedModules: number[]; weakSkills: string[] }) => {
+      const now = new Date().toISOString();
+      setState((prev) => {
+        const nextMathStages = { ...prev.mathStages };
+        // Desbloqueia automaticamente os módulos recomendados sem bloquear a trilha inteira
+        params.recommendedModules.forEach((modNum) => {
+          if (nextMathStages[modNum]) {
+            nextMathStages[modNum] = {
+              ...nextMathStages[modNum],
+              unlocked: true,
+            };
+          }
+        });
+        const firstRecommended = params.recommendedModules[0] ?? 1;
+        return {
+          ...prev,
+          mathStages: nextMathStages,
+          mathInitialDiagnostic: {
+            completed: true,
+            scorePercent: params.scorePercent,
+            recommendedModules: params.recommendedModules,
+            weakSkills: params.weakSkills,
+            completedAt: now,
+          },
+          lastRecommended: {
+            discipline: 'matematica',
+            stageNumber: firstRecommended,
+          },
+        };
+      });
+    },
+    []
+  );
+
+  const unlockStage = useCallback((discipline: Discipline, stageNumber: number) => {
+    setState((prev) => {
+      const key = stageKeyForDiscipline(discipline);
+      const stages = prev[key];
+      const stage = stages[stageNumber];
+      if (!stage || stage.unlocked) return prev;
+      return {
+        ...prev,
+        [key]: {
+          ...stages,
+          [stageNumber]: {
+            ...stage,
+            unlocked: true,
+          },
+        },
+      };
+    });
+  }, []);
 
   const submitStageEvaluation = useCallback(
     (params: {
@@ -464,14 +631,14 @@ export function useProgressStore() {
       };
 
       setState((prev) => {
-        const key = discipline === 'quimica' ? 'chemistryStages' : 'physicsStages';
+        const key = stageKeyForDiscipline(discipline);
         const stages = { ...prev[key] };
         const currentStage = stages[stageNumber];
-        const maxStage = discipline === 'quimica' ? CHEMISTRY_TRACK.length : PHYSICS_TRACK.length;
+        const track = trackForDiscipline(discipline);
+        const maxStage = track.length;
 
         if (currentStage) {
           const prevBest = currentStage.bestEvaluationPercent ?? 0;
-          const track = discipline === 'quimica' ? CHEMISTRY_TRACK : PHYSICS_TRACK;
           const trackStage = track.find((s) => s.stageNumber === stageNumber);
           const allStageSubtopics = trackStage ? trackStage.subtopics.map((s) => s.id) : [];
 
@@ -498,7 +665,6 @@ export function useProgressStore() {
           };
         }
 
-        // Atualiza status dos subtópicos avaliados
         const nextSubtopics = { ...prev.subtopicStats };
         if (passed) {
           Object.values(nextSubtopics).forEach((stat) => {
@@ -543,6 +709,29 @@ export function useProgressStore() {
     });
   }, []);
 
+  const setVideoTopicStatus = useCallback((topicId: string, status: VideoStudyStatus) => {
+    setState((prev) => {
+      const current = prev.videoTopicStatuses ?? {};
+      if (status === 'nao_iniciado') {
+        if (!(topicId in current)) return prev;
+        const next = { ...current };
+        delete next[topicId];
+        return {
+          ...prev,
+          videoTopicStatuses: next,
+        };
+      }
+      if (current[topicId] === status) return prev;
+      return {
+        ...prev,
+        videoTopicStatuses: {
+          ...current,
+          [topicId]: status,
+        },
+      };
+    });
+  }, []);
+
   const toggleFavoriteFormula = useCallback((formulaId: string) => {
     setState((prev) => {
       const exists = prev.favoriteFormulaIds.includes(formulaId);
@@ -551,6 +740,17 @@ export function useProgressStore() {
         favoriteFormulaIds: exists
           ? prev.favoriteFormulaIds.filter((id) => id !== formulaId)
           : [...prev.favoriteFormulaIds, formulaId],
+      };
+    });
+  }, []);
+
+  const toggleBridgeCompleted = useCallback((lessonId: string) => {
+    setState((prev) => {
+      const list = prev.completedBridgeIds ?? [];
+      const exists = list.includes(lessonId);
+      return {
+        ...prev,
+        completedBridgeIds: exists ? list.filter((id) => id !== lessonId) : [...list, lessonId],
       };
     });
   }, []);
@@ -569,7 +769,7 @@ export function useProgressStore() {
     return JSON.stringify(
       {
         app: 'PetroLab',
-        schemaVersion: 1,
+        schemaVersion: 2,
         exportedAt: new Date().toISOString(),
         data: state,
       },
@@ -618,15 +818,22 @@ export function useProgressStore() {
 
   return {
     state,
+    storageWarning,
+    dismissStorageWarning,
     setProfile,
+    setExamFocus,
     addStudySeconds,
     registerGeneratedQuestions,
     markSubtopicStudied,
     recordQuestionAttempt,
     completeDiagnostic,
+    completeMathInitialDiagnostic,
+    unlockStage,
     submitStageEvaluation,
     toggleVideoWatched,
+    setVideoTopicStatus,
     toggleFavoriteFormula,
+    toggleBridgeCompleted,
     recordPeriodicLearning,
     exportBackupJSON,
     importBackupJSON,

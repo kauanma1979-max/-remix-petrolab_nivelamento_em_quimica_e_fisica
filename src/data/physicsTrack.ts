@@ -12,10 +12,10 @@ export const PHYSICS_TRACK: StageContent[] = [
     pdfComparisonNote:
       'No PDF, Sistema Internacional de Unidades (p. 54) e Metrologia (p. 43) aparecem no Módulo 03 (Instrumentação), enquanto Vetores aparece em Estática (p. 60). Aqui consolidamos tudo na Etapa 1 como alicerce obrigatório da Física.',
     subtopics: [
-      { id: 'f1-grandezas', title: 'Grandezas físicas e unidades do SI' },
-      { id: 'f1-conversao', title: 'Conversão de unidades e prefixos (k, M, m, μ)' },
-      { id: 'f1-vetores', title: 'Grandezas escalares e grandezas vetoriais' },
-      { id: 'f1-notacao', title: 'Notação científica e ordem de grandeza' },
+      { id: 'f1-grandezas', title: 'Grandezas físicas e unidades do SI', priorityOperacao: 'essencial', priorityDutos: 'essencial', originOperacao: 'edital Petrobras 2023.2 — Ênfase 8', originDutos: 'edital Transpetro 2026.3 — Ênfase 4' },
+      { id: 'f1-conversao', title: 'Conversão de unidades e prefixos (k, M, m, μ)', priorityOperacao: 'essencial', priorityDutos: 'essencial', originOperacao: 'edital Petrobras 2023.2 — Ênfase 8', originDutos: 'edital Transpetro 2026.3 — Ênfase 4' },
+      { id: 'f1-vetores', title: 'Grandezas escalares e grandezas vetoriais', priorityOperacao: 'essencial', priorityDutos: 'essencial', originOperacao: 'pré-requisito matemático/físico/químico', originDutos: 'pré-requisito matemático/físico/químico' },
+      { id: 'f1-notacao', title: 'Notação científica e ordem de grandeza', priorityOperacao: 'importante', priorityDutos: 'importante', originOperacao: 'pré-requisito matemático/físico/químico', originDutos: 'pré-requisito matemático/físico/químico' },
     ],
     step1DiagnosticIntro:
       'Diagnóstico da Etapa 1: verifique seu domínio em unidades do SI, prefixos métricos, notação científica e diferença entre escalar e vetor.',
@@ -102,11 +102,11 @@ export const PHYSICS_TRACK: StageContent[] = [
     pdfComparisonNote:
       'Corresponde integralmente ao Mapa 61 (Cinemática: posição, Δx, distância percorrida, velocidade média, aceleração, MU, MUV e gráficos x×t e v×t).',
     subtopics: [
-      { id: 'f2-referencial', title: 'Referencial, posição, deslocamento (Δx) e distância percorrida' },
-      { id: 'f2-velocidade', title: 'Velocidade média e aceleração' },
-      { id: 'f2-mu', title: 'Movimento Uniforme (MU)' },
-      { id: 'f2-muv', title: 'Movimento Uniformemente Variado (MUV) e Torricelli' },
-      { id: 'f2-graficos', title: 'Interpretação de gráficos x×t e v×t' },
+      { id: 'f2-referencial', title: 'Referencial, posição, deslocamento (Δx) e distância percorrida', priorityOperacao: 'essencial', priorityDutos: 'essencial', originOperacao: 'edital Petrobras 2023.2 — Ênfase 8', originDutos: 'edital Transpetro 2026.3 — Ênfase 4' },
+      { id: 'f2-velocidade', title: 'Velocidade média e aceleração', priorityOperacao: 'essencial', priorityDutos: 'essencial', originOperacao: 'edital Petrobras 2023.2 — Ênfase 8', originDutos: 'edital Transpetro 2026.3 — Ênfase 4' },
+      { id: 'f2-mu', title: 'Movimento Uniforme (MU)', priorityOperacao: 'essencial', priorityDutos: 'essencial', originOperacao: 'edital Petrobras 2023.2 — Ênfase 8', originDutos: 'edital Transpetro 2026.3 — Ênfase 4' },
+      { id: 'f2-muv', title: 'Movimento Uniformemente Variado (MUV) e Torricelli', priorityOperacao: 'importante', priorityDutos: 'importante', originOperacao: 'edital Petrobras 2023.2 — Ênfase 8', originDutos: 'edital Transpetro 2026.3 — Ênfase 4', depthNote: 'Priorize equações fundamentais (v = v₀ + at e Torricelli); evite casos cinemáticos excessivamente complexos.' },
+      { id: 'f2-graficos', title: 'Interpretação de gráficos x×t e v×t', priorityOperacao: 'essencial', priorityDutos: 'essencial', originOperacao: 'edital Petrobras 2023.2 — Ênfase 8', originDutos: 'edital Transpetro 2026.3 — Ênfase 4' },
     ],
     step1DiagnosticIntro:
       'Diagnóstico da Etapa 2: verifique sua compreensão sobre deslocamento vs distância e velocidade média.',
@@ -198,10 +198,10 @@ export const PHYSICS_TRACK: StageContent[] = [
     pdfComparisonNote:
       'Combina os Mapas 60 (Estática: Diagrama de Corpo Livre, ΣF=0, Momento M=F·d, ΣM=0) e 62 (Dinâmica: 3 Leis de Newton, F=m·a, Peso, Normal, Atrito e Plano Inclinado).',
     subtopics: [
-      { id: 'f3-leis-newton', title: 'Leis de Newton (Inércia, F=m·a, Ação e Reação)' },
-      { id: 'f3-peso-normal', title: 'Massa vs Peso e Força Normal' },
-      { id: 'f3-atrito', title: 'Força de atrito (estático e cinético) e plano inclinado' },
-      { id: 'f3-estatica', title: 'Estática, equilíbrio de corpos e momento de força (torque)' },
+      { id: 'f3-leis-newton', title: 'Leis de Newton (Inércia, F=m·a, Ação e Reação)', priorityOperacao: 'essencial', priorityDutos: 'essencial', originOperacao: 'edital Petrobras 2023.2 — Ênfase 8', originDutos: 'edital Transpetro 2026.3 — Ênfase 4' },
+      { id: 'f3-peso-normal', title: 'Massa vs Peso e Força Normal', priorityOperacao: 'essencial', priorityDutos: 'essencial', originOperacao: 'edital Petrobras 2023.2 — Ênfase 8', originDutos: 'edital Transpetro 2026.3 — Ênfase 4' },
+      { id: 'f3-atrito', title: 'Força de atrito (estático e cinético) e plano inclinado', priorityOperacao: 'importante', priorityDutos: 'importante', originOperacao: 'edital Petrobras 2023.2 — Ênfase 8', originDutos: 'edital Transpetro 2026.3 — Ênfase 4' },
+      { id: 'f3-estatica', title: 'Estática, equilíbrio de corpos e momento de força (torque)', priorityOperacao: 'essencial', priorityDutos: 'essencial', originOperacao: 'edital Petrobras 2023.2 — Ênfase 8', originDutos: 'edital Transpetro 2026.3 — Ênfase 4' },
     ],
     step1DiagnosticIntro:
       'Diagnóstico da Etapa 3: avalie seus conhecimentos sobre Leis de Newton, diferença entre massa e peso e equilíbrio.',
@@ -294,10 +294,10 @@ export const PHYSICS_TRACK: StageContent[] = [
     pdfComparisonNote:
       'O Mapa 63 do PDF aborda Trabalho, Energia Cinética, Energia Potencial Gravitacional e Conservação da Energia Mecânica. A trilha inclui também Potência (PDF p. 54) e Energia Potencial Elástica (½kx²), muito cobradas na CESGRANRIO.',
     subtopics: [
-      { id: 'f4-trabalho', title: 'Trabalho de uma força (W = F·d·cosθ) e Potência' },
-      { id: 'f4-cinetica', title: 'Energia cinética e Teorema Trabalho-Energia' },
-      { id: 'f4-potencial', title: 'Energia potencial gravitacional e elástica' },
-      { id: 'f4-conservacao', title: 'Conservação da energia mecânica' },
+      { id: 'f4-trabalho', title: 'Trabalho de uma força (W = F·d·cosθ) e Potência', priorityOperacao: 'essencial', priorityDutos: 'essencial', originOperacao: 'edital Petrobras 2023.2 — Ênfase 8', originDutos: 'edital Transpetro 2026.3 — Ênfase 4' },
+      { id: 'f4-cinetica', title: 'Energia cinética e Teorema Trabalho-Energia', priorityOperacao: 'essencial', priorityDutos: 'essencial', originOperacao: 'edital Petrobras 2023.2 — Ênfase 8', originDutos: 'edital Transpetro 2026.3 — Ênfase 4' },
+      { id: 'f4-potencial', title: 'Energia potencial gravitacional e elástica', priorityOperacao: 'essencial', priorityDutos: 'essencial', originOperacao: 'edital Petrobras 2023.2 — Ênfase 8', originDutos: 'edital Transpetro 2026.3 — Ênfase 4' },
+      { id: 'f4-conservacao', title: 'Conservação da energia mecânica', priorityOperacao: 'essencial', priorityDutos: 'essencial', originOperacao: 'edital Petrobras 2023.2 — Ênfase 8', originDutos: 'edital Transpetro 2026.3 — Ênfase 4' },
     ],
     step1DiagnosticIntro:
       'Diagnóstico da Etapa 4: teste seus conceitos sobre trabalho mecânico, potência e energia de movimento e altura.',
@@ -382,31 +382,34 @@ export const PHYSICS_TRACK: StageContent[] = [
     discipline: 'fisica',
     stageNumber: 5,
     title: 'Fluidos',
-    subtitle: 'Densidade, massa específica, pressão, pressão atmosférica e hidrostática, Pascal e Arquimedes (empuxo)',
-    whyNow: 'Aplicamos os conceitos de força e área a líquidos e gases em repouso ou em dutos — tópico central da Transpetro.',
-    pdfPages: 'PDF p. 51, 53 e 64–67 (Módulos 03 e 04: Pressão, Densidade, Fluidos, Hidrostática, Escoamento e Perda de Carga)',
+    subtitle: 'Propriedades dos fluidos, hidrostática, vazão, continuidade, regimes de escoamento (Reynolds) e perda de carga em dutos',
+    whyNow: 'Aplicamos força, área e conservação de energia tanto a fluidos em repouso em tanques quanto ao escoamento real em oleodutos e gasodutos — núcleo técnico de Dutos e Terminais e de Operação.',
+    pdfPages: 'PDF p. 51, 53 e 64–67 (Módulos 03 e 04: Propriedades, Hidrostática, Escoamento e Perda de Carga)',
     pdfComparisonNote:
-      'O PDF traz Propriedades dos Fluidos (p. 64), Hidrostática/Pascal/Manometria (p. 65), Escoamento/Continuidade Q=A·v (p. 66) e Perda de Carga (p. 67). A trilha adiciona também o Princípio de Arquimedes e Empuxo (E = ρ·V_sub·g), essencial para navios petroleiros e provas CESGRANRIO.',
+      'Integração completa dos Mapas 64 (Propriedades dos Fluidos e Viscosidade), 65 (Hidrostática, Pascal e Manometria), 66 (Vazão, Velocidade Média e Continuidade Q = A·v) e 67 (Regimes de Escoamento, Reynolds e Perda de Carga Distribuída/Localizada), complementada com Empuxo de Arquimedes.',
     subtopics: [
-      { id: 'f5-densidade', title: 'Densidade, massa específica e pressão (p = F/A)' },
-      { id: 'f5-hidrostatica', title: 'Pressão atmosférica e hidrostática (Teorema de Stevin: p = ρgh)' },
-      { id: 'f5-pascal', title: 'Princípio de Pascal e prensas hidráulicas' },
-      { id: 'f5-arquimedes', title: 'Princípio de Arquimedes, empuxo e flutuabilidade' },
+      { id: 'f5-densidade', title: 'Propriedades dos fluidos: massa específica, densidade, peso específico, viscosidade e pressão (p = F/A)', priorityOperacao: 'essencial', priorityDutos: 'essencial', originOperacao: 'edital Petrobras 2023.2 — Ênfase 8', originDutos: 'edital Transpetro 2026.3 — Ênfase 4' },
+      { id: 'f5-hidrostatica', title: 'Hidrostática: pressão atmosférica, manométrica e absoluta (Stevin: p = ρ·g·h)', priorityOperacao: 'essencial', priorityDutos: 'essencial', originOperacao: 'edital Petrobras 2023.2 — Ênfase 8', originDutos: 'edital Transpetro 2026.3 — Ênfase 4' },
+      { id: 'f5-pascal', title: 'Princípio de Pascal e prensas hidráulicas', priorityOperacao: 'importante', priorityDutos: 'essencial', originOperacao: 'edital Petrobras 2023.2 — Ênfase 8', originDutos: 'edital Transpetro 2026.3 — Ênfase 4' },
+      { id: 'f5-arquimedes', title: 'Princípio de Arquimedes, empuxo e flutuabilidade', priorityOperacao: 'importante', priorityDutos: 'importante', originOperacao: 'edital Petrobras 2023.2 — Ênfase 8', originDutos: 'edital Transpetro 2026.3 — Ênfase 4' },
+      { id: 'f5-vazao-continuidade', title: 'Vazão (volumétrica e mássica), velocidade média e Equação da Continuidade', priorityOperacao: 'essencial', priorityDutos: 'essencial', originOperacao: 'edital Petrobras 2023.2 — Ênfase 8', originDutos: 'edital Transpetro 2026.3 — Ênfase 4' },
+      { id: 'f5-escoamento-reynolds', title: 'Escoamento em dutos: regime laminar vs turbulento e Número de Reynolds', priorityOperacao: 'importante', priorityDutos: 'essencial', originOperacao: 'edital Petrobras 2023.2 — Ênfase 8', originDutos: 'edital Transpetro 2026.3 — Ênfase 4', depthNote: 'Noção básica necessária à prova: compreender o significado físico de Re = ρ·v·D/μ e a transição laminar (< 2.000) para turbulento (> 4.000).' },
+      { id: 'f5-perda-carga', title: 'Perda de carga distribuída e localizada em tubulações (e noção de Darcy-Weisbach)', priorityOperacao: 'importante', priorityDutos: 'essencial', originOperacao: 'edital Petrobras 2023.2 — Ênfase 8', originDutos: 'edital Transpetro 2026.3 — Ênfase 4', depthNote: 'Separe o essencial de prova (Δh cresce com comprimento L e v² e cai com maior diâmetro D; diferença entre distribuída e localizada) do aprofundamento de engenharia (fator de atrito f no ábaco de Moody e Darcy-Weisbach).' },
     ],
     step1DiagnosticIntro:
-      'Diagnóstico da Etapa 5: verifique sua base em pressão, densidade e comportamento de líquidos em tanques e recipientes.',
+      'Diagnóstico da Etapa 5: avalie sua base em propriedades dos fluidos, pressão em tanques, vazão em dutos e perda de energia no escoamento.',
     step2SimpleExplanation: [
-      'Pressão é a força distribuída sobre uma área (p = F / A). Uma agulha fura fácil porque concentra força numa área minúscula; uma sapata larga distribui o peso na lama.',
-      'Dentro de um tanque cheio de líquido parado, quanto mais fundo você mergulha, mais peso de líquido há acima de você — por isso a pressão aumenta com a profundidade (p_hidrostática = ρ·g·h). A forma do tanque NÃO altera a pressão no fundo, só a altura h da coluna e a densidade ρ do fluido!',
-      'Pelo Princípio de Pascal, se você apertar um líquido confinado em um ponto, essa pressão extra se espalha igualmente para todo o líquido — é assim que um macaco hidráulico multiplica forças.',
-      'Pelo Princípio de Arquimedes, todo corpo mergulhado num fluido recebe uma força de baixo para cima chamada EMPUXO, igual ao peso do volume de fluido que ele deslocou. É o empuxo que faz um navio petroleiro de milhares de toneladas flutuar!',
+      '1) Propriedades e Pressão: Todo fluido tem massa específica (ρ = m/V), peso específico (γ = ρ·g) e viscosidade (μ, que mede a "resistência a escoar" — o mel é muito mais viscoso que a água). Pressão é força dividida pela área (p = F/A).',
+      '2) Hidrostática (fluido parado): Quanto mais fundo em um tanque, maior a pressão da coluna líquida (p_man = ρ·g·h). A pressão absoluta soma a pressão atmosférica local (p_abs = p_atm + ρ·g·h). Pelo Princípio de Pascal, um acréscimo de pressão se transmite igualmente; por Arquimedes, o empuxo sustenta navios e boias.',
+      '3) Vazão e Continuidade (fluido em movimento): Vazão volumétrica (Q = V/Δt = A·v) mede quantos litros ou m³ passam por segundo; vazão mássica (ṁ = ρ·Q) mede quantos kg passam por segundo. Se um duto afunila (área A diminui), o mesmo fluido precisa acelerar (velocidade v aumenta) para manter Q₁ = Q₂.',
+      '4) Regimes e Perda de Carga: Em baixa velocidade ou alta viscosidade, o fluido escoa em camadas suaves (regime laminar, Re < 2.000); em velocidades industriais usuais, há mistura caótica (regime turbulento, Re > 4.000). Ao escoar, o atrito com a parede do tubo (perda distribuída) e a passagem por curvas/válvulas (perda localizada) dissipam energia mecânica — é a perda de carga (Δh).',
     ],
     step3TechnicalConcept: [
-      'Massa específica (ρ = m/V, em kg/m³ ou g/cm³) é propriedade da substância; densidade relativa (dr = ρ_subst / ρ_água). Pressão: p = F / A (unidade SI: Pascal, 1 Pa = 1 N/m²).',
-      'Teorema de Stevin / Pressão Hidrostática (PDF p. 65): Δp = ρ · g · h. Pressão absoluta no fundo de tanque aberto: p_abs = p_atm + ρ·g·h (PDF p. 51). Manômetro em U: Δp = ρ_m · g · Δh.',
-      'Princípio de Pascal (PDF p. 65): Δp₁ = Δp₂ → F₁ / A₁ = F₂ / A₂.',
-      'Princípio de Arquimedes (Empuxo): E = ρ_fluido · V_submerso · g. Se E > P (ρ_corpo < ρ_fluido), o corpo sobe/flutua; se flutuando em equilíbrio, E = P_corpo.',
-      'Complemento do PDF (p. 66): Equação da Continuidade para fluidos incompressíveis em dutos: Q = A · v = constante (se a área diminui, a velocidade aumenta!).',
+      'Propriedades dos Fluidos (PDF p. 64): Massa específica ρ = m/V (kg/m³); Densidade relativa dr = ρ_fluido / ρ_água; Peso específico γ = ρ·g (N/m³); Viscosidade dinâmica μ (Pa·s) e cinemática ν = μ/ρ (m²/s) — nos líquidos, a viscosidade cai com o aumento da temperatura (aquecer óleo pesado facilita o bombeamento!).',
+      'Hidrostática e Pressões (PDF p. 51 e 65): p_abs = p_atm + p_man; p_hid = ρ·g·h; Pascal: F₁/A₁ = F₂/A₂; Arquimedes: E = ρ_fluido · V_sub · g.',
+      'Escoamento e Continuidade (PDF p. 66): Vazão volumétrica Q = V/Δt = A · v (m³/s); Vazão mássica ṁ = ρ · Q = ρ · A · v (kg/s). Para fluido incompressível em regime permanente: Q₁ = Q₂ ⇒ A₁·v₁ = A₂·v₂ (com tubo circular A = π·D²/4, logo v ∝ 1/D²).',
+      'Regimes e Número de Reynolds (PDF p. 66–67): Re = (ρ · v · D) / μ = (v · D) / ν (adimensional, razão entre forças de inércia e forças viscosas). Referência clássica em dutos: Re < 2.000 (Laminar); 2.000 ≤ Re ≤ 4.000 (Transição); Re > 4.000 (Turbulento).',
+      'Perda de Carga (PDF p. 67): Queda de pressão/energia mecânica por atrito. (a) Distribuída: ao longo de trechos retos de comprimento L; (b) Localizada (singular): em válvulas, joelhos/curvas, tês e reduções (h_loc = K · v²/2g). Fórmula de Darcy-Weisbach [Aprofundamento estrutural de engenharia]: h_f = f · (L / D) · (v² / 2g). Na prova, foque na relação direta: maior L, maior rugosidade ou maior v (ao quadrado!) aumentam drasticamente Δh, enquanto aumentar o diâmetro D reduz drasticamente a velocidade e a perda de carga.',
     ],
     step4WorkedExamples: [
       {
@@ -414,62 +417,90 @@ export const PHYSICS_TRACK: StageContent[] = [
         problem:
           'Um tanque aberto à atmosfera (p_atm = 100 kPa) contém óleo diesel de densidade ρ = 850 kg/m³ até a altura h = 10 m. Adote g = 10 m/s². Calcule a pressão hidrostática (manométrica) e a pressão absoluta no fundo.',
         steps: [
-          '1º passo: Pressão hidrostática (manométrica): p_man = ρ · g · h = 850 × 10 × 10 = 85.000 Pa = 85 kPa.',
-          '2º passo: Pressão absoluta (soma com a atmosférica, PDF p. 51): p_abs = p_atm + p_man = 100 kPa + 85 kPa = 185 kPa.',
+          '1º passo (Pressão manométrica): p_man = ρ · g · h = 850 kg/m³ × 10 m/s² × 10 m = 85.000 Pa = 85 kPa.',
+          '2º passo (Pressão absoluta): p_abs = p_atm + p_man = 100 kPa + 85 kPa = 185 kPa.',
         ],
         finalAnswer: 'Pressão manométrica = 85 kPa · Pressão absoluta = 185 kPa.',
       },
       {
-        title: 'Prensa hidráulica (Princípio de Pascal — PDF p. 65)',
+        title: 'Vazão volumétrica, vazão mássica e Equação da Continuidade (PDF p. 66)',
         problem:
-          'Num elevador hidráulico, aplica-se uma força F₁ = 200 N no êmbolo menor de área A₁ = 0,02 m². Qual força máxima F₂ é obtida no êmbolo maior de área A₂ = 0,50 m²?',
+          'Óleo diesel (ρ = 850 kg/m³) escoa por um duto de seção A₁ = 0,04 m² com velocidade média v₁ = 3,0 m/s e depois passa por um estreitamento de área A₂ = 0,02 m². Calcule Q (em m³/s e L/s), a vazão mássica ṁ (kg/s) e a velocidade v₂.',
         steps: [
-          '1º passo: Pelo Princípio de Pascal: F₁ / A₁ = F₂ / A₂.',
-          '2º passo: 200 / 0,02 = F₂ / 0,50 → 10.000 = F₂ / 0,50.',
-          '3º passo: F₂ = 10.000 × 0,50 = 5.000 N (a área é 25× maior, logo a força é multiplicada por 25!).',
+          '1º passo (Vazão volumétrica): Q = A₁ · v₁ = 0,04 m² × 3,0 m/s = 0,12 m³/s = 120 L/s.',
+          '2º passo (Vazão mássica): ṁ = ρ · Q = 850 kg/m³ × 0,12 m³/s = 102 kg/s.',
+          '3º passo (Continuidade A₁·v₁ = A₂·v₂): 0,12 = 0,02 · v₂ ⇒ v₂ = 0,12 / 0,02 = 6,0 m/s (metade da área → dobro da velocidade).',
         ],
-        finalAnswer: 'Força obtida F₂ = 5.000 N.',
+        finalAnswer: 'Q = 0,12 m³/s (120 L/s) · ṁ = 102 kg/s · v₂ = 6,0 m/s.',
+      },
+      {
+        title: 'Interpretando Reynolds e perda de carga ao dobrar a velocidade (PDF p. 67)',
+        problem:
+          'Em um duto de comprimento fixo, um operador dobra a vazão (e portanto dobra a velocidade média v para 2v). Como varia qualitativamente a perda de carga distribuída h_f pela relação estrutural de Darcy-Weisbach?',
+        steps: [
+          '1º passo: Na equação h_f = f · (L / D) · (v² / 2g), a perda de carga é proporcional ao QUADRADO da velocidade (v²).',
+          '2º passo: Se v dobra (2v), então v² multiplica por 2² = 4 (considerando fator f aproximadamente constante em regime turbulento plenamente desenvolvido).',
+          '3º passo: Além disso, Re = ρ·v·D/μ também dobra, reforçando o caráter turbulento do escoamento.',
+        ],
+        finalAnswer: 'A perda de carga cresce aproximadamente 4 vezes ao dobrar a velocidade (dependência quadrática em v²).',
       },
     ],
     step5IndustryApplication: {
       dailyLife:
-        'Sentir pressão no ouvido ao mergulhar fundo na piscina, freio hidráulico do carro (Pascal) e boiar mais fácil na água salgada do mar do que na piscina (maior densidade → maior empuxo).',
+        'Tampar parcialmente a ponta da mangueira com o dedo faz a água sair mais rápida (continuidade: menor área, maior velocidade); sentir pressão no ouvido ao mergulhar (Stevin) e notar que mel escorre mais devagar que água (viscosidade).',
       petrobrasTranspetro:
-        'Medição de nível em tanques por transmissores hidrostáticos/pressão diferencial (PDF p. 52 e 56: medem p = ρ·g·h na base do tanque), vasos comunicantes em visores de nível (sight glass), calado e flutuação de navios petroleiros (Arquimedes) e escoamento em dutos com redução de diâmetro (PDF p. 66–67).',
+        'Em oleodutos e terminais da Transpetro/Petrobras (PDF p. 52, 56 e 64–67): transmissores de nível medem p = ρ·g·h na base de tanques; medidores de vazão monitoram Q e ṁ na transferência entre tanques e navios; óleos pesados são aquecidos para reduzir a viscosidade μ e diminuir a perda de carga; e o dimensionamento do diâmetro D e das válvulas controla o equilíbrio entre velocidade, regime turbulento e potência das bombas.',
     },
     step6FormulasAndUnits: [
       {
-        expression: 'p = F / A  |  p_hid = ρ · g · h',
-        description: 'Definição de pressão e Teorema de Stevin.',
+        expression: 'p = F/A  |  p_abs = p_atm + ρ·g·h  |  F₁/A₁ = F₂/A₂  |  E = ρ_f·V_sub·g',
+        description: 'Pressão, hidrostática (Stevin), Pascal e Arquimedes.',
         variables: [
-          { symbol: 'p', meaning: 'Pressão', unit: 'Pa (N/m²)' },
           { symbol: 'ρ', meaning: 'Massa específica do fluido', unit: 'kg/m³' },
-          { symbol: 'h', meaning: 'Profundidade abaixo da superfície', unit: 'm' },
+          { symbol: 'γ = ρ·g', meaning: 'Peso específico', unit: 'N/m³' },
+          { symbol: 'h', meaning: 'Profundidade vertical', unit: 'm' },
         ],
       },
       {
-        expression: 'F₁ / A₁ = F₂ / A₂  |  E = ρ_fluido · V_sub · g',
-        description: 'Princípio de Pascal e Empuxo (Arquimedes).',
+        expression: 'Q = V/Δt = A·v  |  ṁ = ρ·Q  |  A₁·v₁ = A₂·v₂  |  Re = ρ·v·D/μ',
+        description: 'Vazão volumétrica/mássica, Continuidade e Número de Reynolds.',
         variables: [
-          { symbol: 'E', meaning: 'Força de empuxo', unit: 'N' },
-          { symbol: 'V_sub', meaning: 'Volume do fluido deslocado (submerso)', unit: 'm³' },
+          { symbol: 'Q', meaning: 'Vazão volumétrica', unit: 'm³/s ou L/s' },
+          { symbol: 'ṁ', meaning: 'Vazão mássica', unit: 'kg/s' },
+          { symbol: 'μ', meaning: 'Viscosidade dinâmica', unit: 'Pa·s' },
+          { symbol: 'Re', meaning: 'Número de Reynolds (<2000 laminar, >4000 turbulento)', unit: 'adimensional' },
+        ],
+      },
+      {
+        expression: 'h_f = f · (L / D) · (v² / 2g)  [Aprofundamento estrutural]',
+        description: 'Equação de Darcy-Weisbach para interpretação de perda de carga distribuída em dutos.',
+        variables: [
+          { symbol: 'h_f', meaning: 'Perda de carga (energia dissipada por peso de fluido)', unit: 'm' },
+          { symbol: 'f, L, D', meaning: 'Fator de atrito, comprimento e diâmetro interno', unit: 'adim., m, m' },
         ],
       },
     ],
     step7VisualModel: {
       type: 'svg-diagram',
-      preset: 'hydrostatic-tank-pascal',
-      caption: 'Pressão hidrostática por profundidade em tanque, Prensa de Pascal e Vasos Comunicantes (PDF p. 65).',
+      preset: 'fluid-flow-continuity-loss',
+      caption: 'Escoamento em duto com redução de área (Q = A·v), Número de Reynolds e fatores da perda de carga (PDF p. 66–67).',
     },
     step8ExamTraps: [
-      'Pressão hidrostática NÃO depende do volume total do tanque nem da largura — um cano fino de 10 m de altura gera a MESMA pressão na base que um reservatório gigante de 10 m de altura!',
-      'No Empuxo E = ρ_fluido · V_sub · g, usa-se a densidade do FLUIDO (e o volume SUBMERSO), e NÃO a densidade do objeto!',
-      'Pressão manométrica = p_abs - p_atm. Sempre verifique se a questão pede pressão manométrica (relativa) ou absoluta!',
+      'Pressão hidrostática depende só de ρ, g e h — um cano fino de 10 m gera a MESMA pressão na base que um tanque largo de 10 m.',
+      'Atenção à Continuidade: diminuir o DIÂMETRO pela metade reduz a ÁREA a 1/4 (pois A = πD²/4), fazendo a velocidade QUADRUPLICAR!',
+      'Pressão manométrica = p_abs - p_atm. E na vazão, nunca confunda vazão volumétrica (m³/s) com vazão mássica (kg/s = ρ·Q)!',
+      'Em líquidos, aumentar a temperatura DIMINUI a viscosidade; já nos gases, aumentar a temperatura AUMENTA a viscosidade.',
     ],
     step9PracticePrompt:
-      'Pratique cálculos de Stevin, Pascal, Arquimedes e leitura de manômetros.',
+      'Pratique propriedades dos fluidos, Stevin, Pascal, Arquimedes, vazão/continuidade, Reynolds e perda de carga.',
     step10SelfExplanationPrompt:
-      'Explique com suas palavras: por que um navio feito de aço (mais denso que a água) consegue flutuar pelo Princípio de Arquimedes?',
+      'Explique com suas palavras: por que estreitar um duto aumenta a velocidade do fluido, e qual a diferença entre perda de carga distribuída e perda de carga localizada?',
+    reviewChecklist: [
+      'Diferencio massa específica (ρ), peso específico (γ = ρ·g) e viscosidade (μ).',
+      'Sei calcular pressão manométrica (ρ·g·h) e absoluta (p_atm + ρ·g·h).',
+      'Sei aplicar Q = A·v, ṁ = ρ·Q e Equação da Continuidade (A₁·v₁ = A₂·v₂).',
+      'Reconheço o significado de Re < 2.000 (laminar) e Re > 4.000 (turbulento) e o efeito de L, D e v² na perda de carga.',
+    ],
   },
   {
     id: 'phys-6',
@@ -482,9 +513,9 @@ export const PHYSICS_TRACK: StageContent[] = [
     pdfComparisonNote:
       'Os Mapas 51 e 69–71 cobrem Escalas (°C, °F, K), Condução (Lei de Fourier), Convecção (natural e forçada) e Radiação (Stefan-Boltzmann). A trilha completa a base com Calorimetria (Calor Sensível Q=mcΔT e Calor Latente Q=mL).',
     subtopics: [
-      { id: 'f6-escalas', title: 'Temperatura e conversão entre Celsius, Fahrenheit e Kelvin' },
-      { id: 'f6-calorimetria', title: 'Calor específico, capacidade térmica, calor sensível e latente' },
-      { id: 'f6-propagacao', title: 'Transferência de calor: condução, convecção e radiação' },
+      { id: 'f6-escalas', title: 'Temperatura e conversão entre Celsius, Fahrenheit e Kelvin', priorityOperacao: 'essencial', priorityDutos: 'essencial', originOperacao: 'edital Petrobras 2023.2 — Ênfase 8', originDutos: 'edital Transpetro 2026.3 — Ênfase 4' },
+      { id: 'f6-calorimetria', title: 'Calor específico, capacidade térmica, calor sensível e latente', priorityOperacao: 'essencial', priorityDutos: 'importante', originOperacao: 'edital Petrobras 2023.2 — Ênfase 8', originDutos: 'pré-requisito matemático/físico/químico' },
+      { id: 'f6-propagacao', title: 'Transferência de calor: condução, convecção e radiação', priorityOperacao: 'essencial', priorityDutos: 'essencial', originOperacao: 'edital Petrobras 2023.2 — Ênfase 8', originDutos: 'edital Transpetro 2026.3 — Ênfase 4' },
     ],
     step1DiagnosticIntro:
       'Diagnóstico da Etapa 6: avalie sua base sobre temperatura vs calor, escalas termométricas e modos de troca térmica.',
@@ -571,10 +602,10 @@ export const PHYSICS_TRACK: StageContent[] = [
     pdfComparisonNote:
       'Integra Máquinas Térmicas (p. 72), Propriedades Termodinâmicas (p. 77), Primeira Lei (p. 78), Segunda Lei (p. 79) e Estudo dos Gases (p. 93).',
     subtopics: [
-      { id: 'f7-gases', title: 'Transformações gasosas (Boyle, Charles, Gay-Lussac) e PV = nRT' },
-      { id: 'f7-primeira-lei', title: 'Primeira Lei da Termodinâmica (ΔU = Q - W)' },
-      { id: 'f7-segunda-lei', title: 'Segunda Lei da Termodinâmica e entropia' },
-      { id: 'f7-maquinas', title: 'Máquinas térmicas, ciclo de Carnot e rendimento (η)' },
+      { id: 'f7-gases', title: 'Transformações gasosas (Boyle, Charles, Gay-Lussac) e PV = nRT', priorityOperacao: 'essencial', priorityDutos: 'importante', originOperacao: 'edital Petrobras 2023.2 — Ênfase 8', originDutos: 'pré-requisito matemático/físico/químico' },
+      { id: 'f7-primeira-lei', title: 'Primeira Lei da Termodinâmica (ΔU = Q - W)', priorityOperacao: 'essencial', priorityDutos: 'essencial', originOperacao: 'edital Petrobras 2023.2 — Ênfase 8', originDutos: 'edital Transpetro 2026.3 — Ênfase 4' },
+      { id: 'f7-segunda-lei', title: 'Segunda Lei da Termodinâmica e entropia', priorityOperacao: 'essencial', priorityDutos: 'essencial', originOperacao: 'edital Petrobras 2023.2 — Ênfase 8', originDutos: 'edital Transpetro 2026.3 — Ênfase 4' },
+      { id: 'f7-maquinas', title: 'Máquinas térmicas, ciclo de Carnot e rendimento (η)', priorityOperacao: 'essencial', priorityDutos: 'essencial', originOperacao: 'edital Petrobras 2023.2 — Ênfase 8', originDutos: 'edital Transpetro 2026.3 — Ênfase 4' },
     ],
     step1DiagnosticIntro:
       'Diagnóstico da Etapa 7: avalie seu entendimento sobre gases, energia interna, trabalho e limites das máquinas térmicas.',
@@ -663,10 +694,10 @@ export const PHYSICS_TRACK: StageContent[] = [
     pdfComparisonNote:
       'No PDF, Natureza Elétrica da Matéria aparece no fim do Módulo 08 (p. 106), enquanto Eletrostática, Cargas em Movimento, Eletromagnetismo, Fundamentos de Eletricidade e Eletrônica formam o Módulo 10 (p. 112–118). Na trilha de Física, unimos tudo em sequência lógica.',
     subtopics: [
-      { id: 'f8-eletrostatica', title: 'Natureza elétrica, eletrização, Lei de Coulomb, campo e potencial' },
-      { id: 'f8-ohm', title: 'Corrente elétrica, tensão, resistência e Lei de Ohm (V = R·I)' },
-      { id: 'f8-circuitos', title: 'Potência elétrica, energia e circuitos em série e paralelo' },
-      { id: 'f8-eletromagnetismo', title: 'Magnetismo, eletromagnetismo, Lei de Faraday e noções de eletrônica' },
+      { id: 'f8-eletrostatica', title: 'Natureza elétrica, eletrização, Lei de Coulomb, campo e potencial', priorityOperacao: 'essencial', priorityDutos: 'importante', originOperacao: 'edital Petrobras 2023.2 — Ênfase 8', originDutos: 'aplicação complementar' },
+      { id: 'f8-ohm', title: 'Corrente elétrica, tensão, resistência e Lei de Ohm (V = R·I)', priorityOperacao: 'essencial', priorityDutos: 'importante', originOperacao: 'edital Petrobras 2023.2 — Ênfase 8', originDutos: 'edital Transpetro 2026.3 — Ênfase 4' },
+      { id: 'f8-circuitos', title: 'Potência elétrica, energia e circuitos em série e paralelo', priorityOperacao: 'essencial', priorityDutos: 'importante', originOperacao: 'edital Petrobras 2023.2 — Ênfase 8', originDutos: 'edital Transpetro 2026.3 — Ênfase 4' },
+      { id: 'f8-eletromagnetismo', title: 'Magnetismo, eletromagnetismo, Lei de Faraday e noções de eletrônica', priorityOperacao: 'essencial', priorityDutos: 'complementar', originOperacao: 'edital Petrobras 2023.2 — Ênfase 8', originDutos: 'aplicação complementar', depthNote: 'Foque nos princípios de indução (geradores/transformadores/medidores eletromagnéticos) e componentes de malhas 4–20 mA, sem cálculos avançados de campo.' },
     ],
     step1DiagnosticIntro:
       'Diagnóstico da Etapa 8: avalie sua base sobre cargas elétricas, Lei de Ohm e diferença entre ligação série e paralelo.',
@@ -756,9 +787,9 @@ export const PHYSICS_TRACK: StageContent[] = [
     pdfComparisonNote:
       'Alinhado diretamente ao Mapa 116 (Radiações Eletromagnéticas: onda E×B, v=λ·f, espectro do Rádio aos Raios Gama e aplicações industriais) e integrado ao Mapa 71 (Radiação Térmica).',
     subtopics: [
-      { id: 'f9-ondas', title: 'Onda eletromagnética e propagação no vácuo (c = 3×10⁸ m/s)' },
-      { id: 'f9-grandezas', title: 'Frequência (f), período (T) e comprimento de onda (λ)' },
-      { id: 'f9-espectro', title: 'Espectro eletromagnético e aplicações industriais' },
+      { id: 'f9-ondas', title: 'Onda eletromagnética e propagação no vácuo (c = 3×10⁸ m/s)', priorityOperacao: 'importante', priorityDutos: 'complementar', originOperacao: 'edital Petrobras 2023.2 — Ênfase 8', originDutos: 'aplicação complementar' },
+      { id: 'f9-grandezas', title: 'Frequência (f), período (T) e comprimento de onda (λ)', priorityOperacao: 'importante', priorityDutos: 'importante', originOperacao: 'edital Petrobras 2023.2 — Ênfase 8', originDutos: 'pré-requisito matemático/físico/químico' },
+      { id: 'f9-espectro', title: 'Espectro eletromagnético e aplicações industriais', priorityOperacao: 'importante', priorityDutos: 'complementar', originOperacao: 'aplicação complementar', originDutos: 'aplicação complementar', depthNote: 'Foco em aplicações práticas (radar de nível, termografia infravermelha e gamagrafia de soldas).' },
     ],
     step1DiagnosticIntro:
       'Diagnóstico da Etapa 9: verifique seu domínio sobre frequência, período, comprimento de onda e faixas do espectro.',

@@ -3,6 +3,8 @@ import {
   AlertCircle,
   BarChart3,
   CheckCircle2,
+  CircleDashed,
+  Clock,
   Download,
   RotateCcw,
   Trash2,
@@ -18,12 +20,37 @@ interface PerformanceViewProps {
   onResetProgress: () => void;
 }
 
-const STATUS_LABELS: Record<MasteryStatus, { label: string; color: string; dot: string }> = {
-  nao_iniciado: { label: 'Não iniciado', color: 'text-[var(--color-text-muted)]', dot: 'bg-slate-300' },
-  em_aprendizado: { label: 'Em aprendizado', color: 'text-[var(--color-info-text)] font-medium', dot: 'bg-[var(--color-info)]' },
-  em_revisao: { label: 'Em revisão', color: 'text-[var(--color-warning)] font-semibold', dot: 'bg-[var(--color-warning-vivid)]' },
-  dominado: { label: 'Dominado', color: 'text-[var(--color-success)] font-semibold', dot: 'bg-[var(--color-success-vivid)]' },
+const STATUS_LABELS: Record<MasteryStatus, { label: string; color: string }> = {
+  nao_iniciado: { label: 'Não iniciado', color: 'text-[var(--color-text-muted)]' },
+  em_aprendizado: { label: 'Em aprendizado', color: 'text-[var(--color-info-text)] font-medium' },
+  em_revisao: { label: 'Em revisão', color: 'text-[var(--color-warning)] font-semibold' },
+  dominado: { label: 'Dominado', color: 'text-[var(--color-success)] font-semibold' },
 };
+
+function StatusIcon({ status }: { status: MasteryStatus }) {
+  if (status === 'dominado') {
+    return <CheckCircle2 className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />;
+  }
+  if (status === 'em_revisao') {
+    return <RotateCcw className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />;
+  }
+  if (status === 'em_aprendizado') {
+    return <Clock className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />;
+  }
+  return <CircleDashed className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />;
+}
+
+function discLabel(d: Discipline): string {
+  return d === 'matematica' ? 'Matemática' : d === 'quimica' ? 'Química' : 'Física';
+}
+
+function discTone(d: Discipline): string {
+  return d === 'matematica'
+    ? 'text-[var(--color-math)]'
+    : d === 'quimica'
+      ? 'text-[var(--color-primary)]'
+      : 'text-[var(--color-secondary)]';
+}
 
 export function PerformanceView({
   state,
@@ -158,7 +185,7 @@ export function PerformanceView({
               <button
                 type="button"
                 onClick={() => setConfirmResetOpen(false)}
-                className="btn-secondary !min-h-10"
+                className="btn-secondary !min-h-11"
               >
                 Cancelar
               </button>
@@ -169,7 +196,7 @@ export function PerformanceView({
                   setConfirmResetOpen(false);
                   setImportFeedback({ ok: true, text: 'Histórico reiniciado do zero.' });
                 }}
-                className="min-h-10 rounded-lg bg-[var(--color-error)] px-4 py-2 text-xs font-semibold text-white cursor-pointer hover:opacity-95"
+                className="min-h-11 rounded-lg bg-[var(--color-error)] px-4 py-2 text-xs font-semibold text-white cursor-pointer hover:opacity-95 whitespace-nowrap"
               >
                 Confirmar exclusão
               </button>
@@ -186,14 +213,14 @@ export function PerformanceView({
             <span>Pontos Críticos (Onde você errou mais)</span>
           </h3>
           {errorHotspots.length === 0 ? (
-            <div className="surface-inset mt-3 p-4 text-sm text-[var(--color-text-muted)]">
+            <div className="surface-section mt-3 p-4 text-sm text-[var(--color-text-muted)]">
               <p>Nenhum erro registrado até o momento.</p>
               <button
                 type="button"
-                onClick={() => onOpenStage('quimica', 1)}
-                className="btn-secondary !min-h-10 mt-3"
+                onClick={() => onOpenStage('matematica', 1)}
+                className="btn-secondary !min-h-11 mt-3"
               >
-                Praticar Química — Etapa 1 →
+                Praticar Matemática — Módulo 1 →
               </button>
             </div>
           ) : (
@@ -202,15 +229,15 @@ export function PerformanceView({
                 <li key={s.subtopicId} className="py-3 flex items-center justify-between gap-3">
                   <div>
                     <p className="font-semibold text-[var(--color-text)]">{s.subtopicTitle}</p>
-                    <p className="text-xs text-[var(--color-text-muted)]">
-                      {s.discipline === 'quimica' ? 'Química' : 'Física'} · Etapa {s.stageNumber} ·{' '}
+                    <p className="text-xs text-[var(--color-text-muted)] tabular-nums">
+                      {discLabel(s.discipline)} · {s.discipline === 'matematica' ? `Módulo ${s.stageNumber}` : `Etapa ${s.stageNumber}`} ·{' '}
                       {s.wrongCount} erro(s) em {s.answeredCount} respondidas
                     </p>
                   </div>
                   <button
                     type="button"
                     onClick={() => onOpenStage(s.discipline, s.stageNumber)}
-                    className="btn-secondary !min-h-10 !text-[var(--color-error)]"
+                    className="btn-secondary !min-h-11 !text-[var(--color-error)]"
                   >
                     <RotateCcw className="h-3.5 w-3.5" aria-hidden="true" />
                     <span>Revisar</span>
@@ -224,37 +251,44 @@ export function PerformanceView({
         <div className="surface-card p-5 sm:p-6">
           <h3 className="type-section-title flex items-center gap-2">
             <CheckCircle2 className="h-5 w-5 text-[var(--color-success)]" aria-hidden="true" />
-            <span>Avaliações de Domínio ({state.evaluations.length})</span>
+            <span className="tabular-nums">Avaliações de Domínio ({state.evaluations.length})</span>
           </h3>
           {state.evaluations.length === 0 ? (
-            <div className="surface-inset mt-3 p-4 text-sm text-[var(--color-text-muted)]">
+            <div className="surface-section mt-3 p-4 text-sm text-[var(--color-text-muted)]">
               <p>
-                Nenhuma avaliação final de etapa enviada ainda. Conclua a Etapa 1 de Química ou Física para registrar seu domínio.
+                Nenhuma avaliação final de etapa enviada ainda. Conclua um módulo de Matemática ou Etapa 1 de Química/Física para registrar seu domínio.
               </p>
               <div className="mt-3 flex flex-wrap gap-2">
                 <button
                   type="button"
+                  onClick={() => onOpenStage('matematica', 1)}
+                  className="btn-math"
+                >
+                  Ir para Matemática M1
+                </button>
+                <button
+                  type="button"
                   onClick={() => onOpenStage('quimica', 1)}
-                  className="btn-primary !min-h-10"
+                  className="btn-primary"
                 >
                   Ir para Química 1
                 </button>
                 <button
                   type="button"
                   onClick={() => onOpenStage('fisica', 1)}
-                  className="btn-physics !min-h-10"
+                  className="btn-physics"
                 >
                   Ir para Física 1
                 </button>
               </div>
             </div>
           ) : (
-            <ul className="mt-3 space-y-2.5 text-sm max-h-72 overflow-y-auto pr-1">
+            <ul className="mt-3 divide-y divide-[var(--color-border)] text-sm max-h-72 overflow-y-auto pr-1">
               {[...state.evaluations].reverse().map((ev) => (
-                <li key={ev.id} className="surface-inset p-3.5">
-                  <div className="flex items-center justify-between font-semibold">
+                <li key={ev.id} className="py-3">
+                  <div className="flex items-center justify-between gap-2 font-semibold">
                     <span className="text-[var(--color-text)]">
-                      {ev.discipline === 'quimica' ? 'Química' : 'Física'} · Etapa {ev.stageNumber}
+                      {discLabel(ev.discipline)} · {ev.discipline === 'matematica' ? `Módulo ${ev.stageNumber}` : `Etapa ${ev.stageNumber}`}
                     </span>
                     <span
                       className={`font-mono tabular-nums ${
@@ -290,6 +324,7 @@ export function PerformanceView({
               className="input-control !w-auto"
             >
               <option value="all">Todas as disciplinas</option>
+              <option value="matematica">Matemática Básica</option>
               <option value="quimica">Química</option>
               <option value="fisica">Física</option>
             </select>
@@ -309,7 +344,7 @@ export function PerformanceView({
         </div>
 
         {subtopicList.length === 0 ? (
-          <div className="surface-inset mt-4 p-6 text-center text-sm text-[var(--color-text-muted)]">
+          <div className="surface-section mt-4 p-6 text-center text-sm text-[var(--color-text-muted)]">
             <p>Nenhum subtópico corresponde ao filtro selecionado.</p>
             <button
               type="button"
@@ -317,31 +352,25 @@ export function PerformanceView({
                 setDiscTab('all');
                 setStatusFilter('all');
               }}
-              className="btn-secondary !min-h-10 mt-3"
+              className="btn-secondary !min-h-11 mt-3"
             >
               Mostrar todos os subtópicos
             </button>
           </div>
         ) : (
           <>
-            {/* Visão Mobile em cartões limpos */}
-            <div className="mt-4 space-y-2.5 md:hidden">
+            {/* Visão Mobile em lista com divisores */}
+            <div className="mt-3 divide-y divide-[var(--color-border)] md:hidden">
               {subtopicList.map((s) => {
                 const st = STATUS_LABELS[s.status];
                 return (
-                  <div key={s.subtopicId} className="surface-inset p-3.5 text-sm">
+                  <div key={s.subtopicId} className="py-3.5 text-sm">
                     <div className="flex items-center justify-between gap-2">
-                      <span
-                        className={`text-xs font-semibold ${
-                          s.discipline === 'quimica'
-                            ? 'text-[var(--color-primary)]'
-                            : 'text-[var(--color-secondary)]'
-                        }`}
-                      >
-                        {s.discipline === 'quimica' ? 'Química' : 'Física'} · Etapa {s.stageNumber}
+                      <span className={`text-xs font-semibold ${discTone(s.discipline)}`}>
+                        {discLabel(s.discipline)} · {s.discipline === 'matematica' ? `Módulo ${s.stageNumber}` : `Etapa ${s.stageNumber}`}
                       </span>
                       <span className={`inline-flex items-center gap-1.5 text-xs ${st.color}`}>
-                        <span className={`h-2 w-2 rounded-full ${st.dot}`} aria-hidden="true" />
+                        <StatusIcon status={s.status} />
                         <span>{st.label}</span>
                       </span>
                     </div>
@@ -353,7 +382,7 @@ export function PerformanceView({
                       <button
                         type="button"
                         onClick={() => onOpenStage(s.discipline, s.stageNumber)}
-                        className="btn-secondary !min-h-10 !px-3"
+                        className="btn-secondary !min-h-11 !px-3.5"
                       >
                         Abrir →
                       </button>
@@ -383,16 +412,10 @@ export function PerformanceView({
                     return (
                       <tr key={s.subtopicId} className="hover:bg-[var(--color-surface-muted)]">
                         <td className="py-3 pr-3 whitespace-nowrap text-xs">
-                          <span
-                            className={`font-semibold ${
-                              s.discipline === 'quimica'
-                                ? 'text-[var(--color-primary)]'
-                                : 'text-[var(--color-secondary)]'
-                            }`}
-                          >
-                            {s.discipline === 'quimica' ? 'Química' : 'Física'}
+                          <span className={`font-semibold ${discTone(s.discipline)}`}>
+                            {discLabel(s.discipline)}
                           </span>{' '}
-                          · E{s.stageNumber}
+                          · {s.discipline === 'matematica' ? `M${s.stageNumber}` : `E${s.stageNumber}`}
                         </td>
                         <td className="py-3 px-3 font-medium text-[var(--color-text)]">{s.subtopicTitle}</td>
                         <td className="py-3 px-3 text-right font-mono tabular-nums">{s.answeredCount}</td>
@@ -404,7 +427,7 @@ export function PerformanceView({
                         </td>
                         <td className={`py-3 px-3 whitespace-nowrap text-xs ${st.color}`}>
                           <span className="inline-flex items-center gap-1.5">
-                            <span className={`h-2 w-2 rounded-full ${st.dot}`} aria-hidden="true" />
+                            <StatusIcon status={s.status} />
                             <span>{st.label}</span>
                           </span>
                         </td>
@@ -412,7 +435,7 @@ export function PerformanceView({
                           <button
                             type="button"
                             onClick={() => onOpenStage(s.discipline, s.stageNumber)}
-                            className="btn-secondary !min-h-10 !px-3"
+                            className="btn-secondary !min-h-11 !px-3.5"
                           >
                             Abrir →
                           </button>

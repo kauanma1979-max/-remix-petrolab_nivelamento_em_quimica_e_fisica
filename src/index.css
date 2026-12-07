@@ -23,6 +23,13 @@
   --color-secondary-soft: #eff6ff;
   --color-secondary-border: #bfdbfe;
 
+  /* Matemática Básica: Índigo-Violeta Técnico (distinto de Química Teal e Física Cobalto) */
+  --color-math: #5b21b6;
+  --color-math-vivid: #7c3aed;
+  --color-math-hover: #4c1d95;
+  --color-math-soft: #f5f3ff;
+  --color-math-border: #ddd6fe;
+
   /* Destaque Científico (Ciano / Energia) */
   --color-cyan: #06b6d4;
   --color-cyan-text: #0e7490;
@@ -182,6 +189,21 @@
   border-radius: var(--radius-md);
 }
 
+.surface-section {
+  background-color: var(--color-surface-muted);
+  border-radius: var(--radius-md);
+}
+
+.meta-inline {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.375rem 0.5rem;
+  font-size: 0.75rem;
+  line-height: 1.4;
+  color: var(--color-text-muted);
+}
+
 .formula-display {
   font-family: var(--font-mono);
   background: linear-gradient(135deg, #14213d 0%, #0f172a 100%);
@@ -244,6 +266,35 @@
   transform: scale(0.985);
 }
 .btn-physics:disabled {
+  background-color: var(--color-border-strong);
+  color: var(--color-text-muted);
+  cursor: not-allowed;
+}
+
+.btn-math {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.5rem;
+  min-height: 44px;
+  padding: 0.5rem 1rem;
+  border-radius: var(--radius-sm);
+  background-color: var(--color-math);
+  color: #ffffff;
+  font-size: 0.875rem;
+  font-weight: 600;
+  white-space: nowrap;
+  flex-shrink: 0;
+  cursor: pointer;
+  transition: background-color 160ms var(--ease-ui), transform 120ms var(--ease-ui);
+}
+.btn-math:hover:not(:disabled) {
+  background-color: var(--color-math-hover);
+}
+.btn-math:active:not(:disabled) {
+  transform: scale(0.985);
+}
+.btn-math:disabled {
   background-color: var(--color-border-strong);
   color: var(--color-text-muted);
   cursor: not-allowed;

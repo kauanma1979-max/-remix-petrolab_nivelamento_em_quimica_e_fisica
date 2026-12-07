@@ -1,11 +1,17 @@
 import { Discipline, Question, QuestionLevel } from '../types';
 import { CHEMISTRY_QUESTIONS } from './chemistryQuestions';
+import { MATH_QUESTIONS } from './mathQuestions';
 import { PHYSICS_QUESTIONS } from './physicsQuestions';
 
 export const ALL_QUESTIONS: Question[] = [
+  ...MATH_QUESTIONS,
   ...CHEMISTRY_QUESTIONS,
   ...PHYSICS_QUESTIONS,
 ];
+
+export function getInitialMathDiagnosticQuestions(): Question[] {
+  return MATH_QUESTIONS.filter((q) => q.isDiagnostic);
+}
 
 export function getQuestionsByDiscipline(discipline: Discipline): Question[] {
   return ALL_QUESTIONS.filter((q) => q.discipline === discipline);
