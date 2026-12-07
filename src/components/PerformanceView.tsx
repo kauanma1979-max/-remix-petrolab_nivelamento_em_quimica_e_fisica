@@ -5,18 +5,18 @@ import {
   CheckCircle2,
   CircleDashed,
   Clock,
-  Download,
   RotateCcw,
   Trash2,
-  Upload,
 } from 'lucide-react';
-import { Discipline, MasteryStatus, StudentProgressState } from '../types';
+import {
+  Discipline,
+  MasteryStatus,
+  StudentProgressState,
+} from '../types';
 
 interface PerformanceViewProps {
   state: StudentProgressState;
   onOpenStage: (discipline: Discipline, stageNumber: number) => void;
-  onExportJSON: () => string;
-  onImportJSON: (json: string) => boolean;
   onResetProgress: () => void;
 }
 
@@ -55,13 +55,11 @@ function discTone(d: Discipline): string {
 export function PerformanceView({
   state,
   onOpenStage,
-  onExportJSON,
-  onImportJSON,
   onResetProgress,
 }: PerformanceViewProps) {
   const [discTab, setDiscTab] = useState<'all' | Discipline>('all');
   const [statusFilter, setStatusFilter] = useState<'all' | MasteryStatus>('all');
-  const [importFeedback, setImportFeedback] = useState<{ ok: boolean; text: string } | null>(null);
+  const [resetFeedback, setResetFeedback] = useState<{ ok: boolean; text: string } | null>(null);
   const [confirmResetOpen, setConfirmResetOpen] = useState(false);
 
   const subtopicList = useMemo(() => {
@@ -81,46 +79,9 @@ export function PerformanceView({
       .slice(0, 6);
   }, [state.subtopicStats]);
 
-  const handleDownloadBackup = () => {
-    const json = onExportJSON();
-    const blob = new Blob([json], { type: 'application/json;charset=utf-8' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = `petrolab-backup-${new Date().toISOString().slice(0, 10)}.json`;
-    document.body.appendChild(a);
-    a.click();
-    document.body.removeChild(a);
-    URL.revokeObjectURL(url);
-    setImportFeedback({ ok: true, text: 'Arquivo de backup JSON baixado com sucesso.' });
-  };
-
-  const handleFileImport = (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    e.target.value = '';
-    if (!file) return;
-    const reader = new FileReader();
-    reader.onload = () => {
-      const ok = onImportJSON(String(reader.result || ''));
-      setImportFeedback({
-        ok,
-        text: ok
-          ? 'Backup restaurado com sucesso!'
-          : 'Arquivo JSON inválido. Selecione um backup válido do PetroLab.',
-      });
-    };
-    reader.onerror = () => {
-      setImportFeedback({
-        ok: false,
-        text: 'Não foi possível ler o arquivo selecionado.',
-      });
-    };
-    reader.readAsText(file);
-  };
-
   return (
     <div className="space-y-6">
-      {/* Cabeçalho + Backup JSON */}
+      {/* Cabeçalho do Desempenho */}
       <section className="surface-card p-5 sm:p-6">
         <div className="flex flex-col gap-4 lg:flex-row lg:items-center lg:justify-between">
           <div>
@@ -139,21 +100,6 @@ export function PerformanceView({
           <div className="flex flex-wrap items-center gap-2">
             <button
               type="button"
-              onClick={handleDownloadBackup}
-              className="btn-secondary !min-h-11"
-            >
-              <Download className="h-4 w-4 text-[var(--color-primary)]" aria-hidden="true" />
-              <span>Backup JSON</span>
-            </button>
-
-            <label className="btn-secondary !min-h-11">
-              <Upload className="h-4 w-4 text-[var(--color-secondary)]" aria-hidden="true" />
-              <span>Restaurar JSON</span>
-              <input type="file" accept=".json,application/json" onChange={handleFileImport} className="hidden" />
-            </label>
-
-            <button
-              type="button"
               onClick={() => setConfirmResetOpen(true)}
               className="inline-flex min-h-11 items-center gap-1.5 rounded-lg border border-[var(--color-error-border)] bg-[var(--color-error-soft)] px-3.5 py-2 text-xs font-semibold text-[var(--color-error-text)] hover:opacity-90 cursor-pointer whitespace-nowrap shrink-0"
             >
@@ -163,16 +109,16 @@ export function PerformanceView({
           </div>
         </div>
 
-        {importFeedback && (
+        {resetFeedback && (
           <p
             role="status"
             className={`mt-4 rounded-lg border px-4 py-2.5 text-sm font-medium ${
-              importFeedback.ok
+              resetFeedback.ok
                 ? 'border-[var(--color-success-border)] bg-[var(--color-success-soft)] text-[var(--color-success-text)]'
                 : 'border-[var(--color-error-border)] bg-[var(--color-error-soft)] text-[var(--color-error-text)]'
             }`}
           >
-            {importFeedback.text}
+            {resetFeedback.text}
           </p>
         )}
 
@@ -194,7 +140,7 @@ export function PerformanceView({
                 onClick={() => {
                   onResetProgress();
                   setConfirmResetOpen(false);
-                  setImportFeedback({ ok: true, text: 'Histórico reiniciado do zero.' });
+                  setResetFeedback({ ok: true, text: 'Histórico reiniciado do zero.' });
                 }}
                 className="min-h-11 rounded-lg bg-[var(--color-error)] px-4 py-2 text-xs font-semibold text-white cursor-pointer hover:opacity-95 whitespace-nowrap"
               >

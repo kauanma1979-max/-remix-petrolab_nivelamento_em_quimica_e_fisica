@@ -348,3 +348,75 @@ export interface AITutorBridge {
     studentExplanation: string;
   }) => Promise<string>;
 }
+
+export interface UnknownEnvelopeFields {
+  topLevel: Record<string, unknown>;
+  data: Record<string, unknown>;
+}
+
+export interface DriveBackupEnvelope {
+  app: 'PetroLab';
+  schemaVersion: number;
+  revision: number;
+  updatedAt: string;
+  installationId: string;
+  sha256: string;
+  data: StudentProgressState & Record<string, unknown>;
+  [key: string]: unknown;
+}
+
+export interface DriveSyncMetadata {
+  installationId: string;
+  fileId: string | null;
+  fileName: string;
+  lastSyncedHash: string | null;
+  lastSyncedRevision: number;
+  lastSyncedAt: string | null;
+  lastRemoteRevision: number | null;
+  lastRemoteHash: string | null;
+  lastRemoteUpdatedAt: string | null;
+  autoSyncEnabled: boolean;
+  lastError: string | null;
+}
+
+export interface LocalSnapshotRecord {
+  id: string;
+  createdAt: string;
+  reason: 'pre_restore' | 'pre_merge' | 'pre_import' | 'manual';
+  hash: string;
+  state: StudentProgressState;
+}
+
+export type SyncComparisonStatus =
+  | 'unlinked'
+  | 'in_sync'
+  | 'local_ahead'
+  | 'remote_ahead'
+  | 'conflict'
+  | 'bootstrap_required';
+
+export type SyncResolutionChoice = 'keep_local' | 'use_drive' | 'merge_safe';
+
+export type DriveSyncSituation =
+  | 'sincronizado'
+  | 'pendente'
+  | 'verificando'
+  | 'offline'
+  | 'conflito'
+  | 'nao_vinculado'
+  | 'desconectado';
+
+export interface SyncConflictContext {
+  status: 'conflict' | 'remote_ahead' | 'bootstrap_required';
+  fileId: string;
+  fileName: string;
+  localHash: string;
+  remoteHash: string | null;
+  remoteRevision: number | null;
+  remoteUpdatedAt: string | null;
+  remoteState: StudentProgressState | null;
+  remoteUnknownFields?: UnknownEnvelopeFields;
+  lastSyncedHash: string | null;
+  lastSyncedRevision: number;
+}
+

@@ -6,6 +6,7 @@ import {
   Calculator,
   CheckCircle2,
   ChevronDown,
+  Cloud,
   Download,
   FileText,
   FlaskConical,
@@ -27,6 +28,8 @@ import {
 } from 'lucide-react';
 import { CorrelationsDashboardView } from './components/CorrelationsDashboardView';
 import { DashboardView } from './components/DashboardView';
+import { DriveSyncModal } from './components/DriveSyncModal';
+import { DriveSyncPanel } from './components/DriveSyncPanel';
 import { FormulasView } from './components/FormulasView';
 import { IndustrialBridgeView } from './components/IndustrialBridgeView';
 import { KnowledgeAtlasView } from './components/KnowledgeAtlasView';
@@ -42,8 +45,10 @@ import { VisualMapsView } from './components/VisualMapsView';
 import { CHEMISTRY_TRACK } from './data/chemistryTrack';
 import { MATH_TRACK } from './data/mathTrack';
 import { PHYSICS_TRACK } from './data/physicsTrack';
+import { useDriveSync } from './hooks/useDriveSync';
 import { useProgressStore } from './store/useProgressStore';
 import { Discipline, TabId, VideoStudyStatus } from './types';
+import { OFFICIAL_BACKUP_FILENAME } from './utils/driveSync';
 
 type NavGroupId = 'overview' | 'tracks' | 'practice' | 'intelligence';
 
@@ -81,8 +86,16 @@ const NAV_ITEMS: {
 export default function App() {
   const {
     state,
+    isHydrated,
+    localHash,
+    hasPendingChanges,
+    syncMetadata,
+    unknownFields,
+    snapshots,
     storageWarning,
     dismissStorageWarning,
+    updateSyncMetadata,
+    saveLocalSnapshot,
     setProfile,
     setExamFocus,
     addStudySeconds,
@@ -98,8 +111,10 @@ export default function App() {
     toggleFavoriteFormula,
     toggleBridgeCompleted,
     recordPeriodicLearning,
+    buildBackupEnvelopeText,
     exportBackupJSON,
     importBackupJSON,
+    applySyncedState,
     restoreSnapshot,
     resetProgressWithConfirm,
   } = useProgressStore();
@@ -113,6 +128,7 @@ export default function App() {
   const [utilitiesMenuOpen, setUtilitiesMenuOpen] = useState(false);
   const [showPdfModal, setShowPdfModal] = useState(false);
   const [showProfileModal, setShowProfileModal] = useState(false);
+  const [showBackupModal, setShowBackupModal] = useState(false);
 
   const [profileName, setProfileName] = useState(state.profile?.name ?? '');
   const [profileTarget, setProfileTarget] = useState(
@@ -138,18 +154,36 @@ export default function App() {
     []
   );
 
-  const handleGlobalBackupDownload = useCallback(() => {
-    const json = exportBackupJSON();
-    const blob = new Blob([json], { type: 'application/json;charset=utf-8' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = `petrolab-backup-${new Date().toISOString().slice(0, 10)}.json`;
-    document.body.appendChild(a);
-    a.click();
-    document.body.removeChild(a);
-    URL.revokeObjectURL(url);
-    notify('Backup JSON baixado com sucesso.');
+  const driveSync = useDriveSync({
+    state,
+    isHydrated,
+    localHash,
+    hasPendingChanges,
+    syncMetadata,
+    unknownFields,
+    updateSyncMetadata,
+    saveLocalSnapshot,
+    buildBackupEnvelopeText,
+    applySyncedState,
+    notify,
+  });
+
+  const handleGlobalBackupDownload = useCallback(async () => {
+    try {
+      const json = await exportBackupJSON();
+      const blob = new Blob([json], { type: 'application/json;charset=utf-8' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = OFFICIAL_BACKUP_FILENAME;
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      URL.revokeObjectURL(url);
+      notify(`Backup ${OFFICIAL_BACKUP_FILENAME} baixado com sucesso.`);
+    } catch {
+      notify('Não foi possível gerar o backup JSON.');
+    }
   }, [exportBackupJSON, notify]);
 
   const handleGlobalRestoreFile = useCallback(
@@ -159,16 +193,16 @@ export default function App() {
       if (!file) return;
       const previousSnapshot = state;
       const reader = new FileReader();
-      reader.onload = () => {
-        const ok = importBackupJSON(String(reader.result || ''));
-        if (ok) {
+      reader.onload = async () => {
+        const res = await importBackupJSON(String(reader.result || ''));
+        if (res.ok) {
           setMobileMenuOpen(false);
-          notify('Progresso restaurado a partir do backup JSON.', {
+          notify('Progresso restaurado e validado com SHA-256.', {
             label: 'Desfazer',
             action: () => restoreSnapshot(previousSnapshot),
           });
         } else {
-          notify('Arquivo inválido. Use um backup JSON válido do PetroLab.');
+          notify(res.error || 'Arquivo inválido. Use um backup JSON válido do PetroLab.');
         }
       };
       reader.onerror = () => {
@@ -188,10 +222,19 @@ export default function App() {
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
+        if (driveSync.modalState) {
+          if (!driveSync.isBusy) {
+            driveSync.setModalState(null);
+          }
+          return;
+        }
         setMobileMenuOpen(false);
         setUtilitiesMenuOpen(false);
         setShowPdfModal(false);
         setShowProfileModal(false);
+        if (!driveSync.isBusy) {
+          setShowBackupModal(false);
+        }
       }
     };
     const onPointerDown = (e: MouseEvent) => {
@@ -209,7 +252,7 @@ export default function App() {
       window.removeEventListener('keydown', onKeyDown);
       window.removeEventListener('mousedown', onPointerDown);
     };
-  }, [utilitiesMenuOpen]);
+  }, [utilitiesMenuOpen, driveSync.modalState, driveSync.isBusy, driveSync.setModalState]);
 
   // Cronômetro real de dedicação por disciplina
   useEffect(() => {
@@ -390,6 +433,29 @@ export default function App() {
 
           <PWAInstallButton />
 
+          <button
+            type="button"
+            onClick={() => setShowBackupModal(true)}
+            className="btn-secondary min-h-10 px-3 text-xs"
+            aria-label="Abrir configurações de backup e Google Drive"
+          >
+            <Cloud
+              className={`h-4 w-4 ${
+                driveSync.syncSituation === 'conflito'
+                  ? 'text-[var(--color-error)]'
+                  : driveSync.syncSituation === 'pendente' || driveSync.syncSituation === 'offline'
+                    ? 'text-[var(--color-warning)]'
+                    : driveSync.syncSituation === 'sincronizado'
+                      ? 'text-[var(--color-success)]'
+                      : driveSync.isConnected
+                        ? 'text-[var(--color-primary)]'
+                        : 'text-[var(--color-text-muted)]'
+              }`}
+              aria-hidden="true"
+            />
+            <span className="hidden sm:inline">Backup &amp; Drive</span>
+          </button>
+
           <div ref={utilitiesMenuRef} className="relative">
             <button
               type="button"
@@ -413,8 +479,20 @@ export default function App() {
               <div
                 role="menu"
                 aria-label="Opções de dados e PDF"
-                className="absolute right-0 mt-2 w-60 rounded-xl border border-[var(--color-border)] bg-[var(--color-surface)] p-1.5 shadow-lg z-40"
+                className="absolute right-0 mt-2 w-64 rounded-xl border border-[var(--color-border)] bg-[var(--color-surface)] p-1.5 shadow-lg z-40"
               >
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => {
+                    setUtilitiesMenuOpen(false);
+                    setShowBackupModal(true);
+                  }}
+                  className="flex w-full min-h-10 items-center gap-2.5 rounded-lg px-3 py-2 text-left text-xs font-semibold text-[var(--color-text)] hover:bg-[var(--color-surface-muted)] cursor-pointer"
+                >
+                  <Cloud className="h-4 w-4 text-[var(--color-primary)] shrink-0" aria-hidden="true" />
+                  <span>Backup &amp; Google Drive</span>
+                </button>
                 <button
                   type="button"
                   role="menuitem"
@@ -824,18 +902,8 @@ export default function App() {
                 <PerformanceView
                   state={state}
                   onOpenStage={handleOpenStage}
-                  onExportJSON={() => {
-                    const json = exportBackupJSON();
-                    notify('Backup JSON gerado e baixado.');
-                    return json;
-                  }}
-                  onImportJSON={(json) => {
-                    const ok = importBackupJSON(json);
-                    if (ok) notify('Backup restaurado com sucesso.');
-                    return ok;
-                  }}
                   onResetProgress={() => {
-                    resetProgressWithConfirm();
+                    void resetProgressWithConfirm();
                     notify('Progresso reiniciado.');
                   }}
                 />
@@ -865,10 +933,10 @@ export default function App() {
                 </button>
                 <button
                   type="button"
-                  onClick={() => handleNavigate('performance')}
+                  onClick={() => setShowBackupModal(true)}
                   className="hover:text-[var(--color-text)] underline-offset-4 hover:underline cursor-pointer"
                 >
-                  Backup de progresso
+                  Backup &amp; Google Drive
                 </button>
               </div>
             </div>
@@ -1074,6 +1142,78 @@ export default function App() {
           </form>
         </div>
       )}
+
+      {/* Modal de Configurações de Backup e Google Drive */}
+      {showBackupModal && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/55 p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="drive-sync-section-title"
+          onClick={(e) => {
+            if (e.target === e.currentTarget && !driveSync.isBusy) {
+              setShowBackupModal(false);
+            }
+          }}
+        >
+          <div className="surface-card max-h-[90vh] w-full max-w-4xl overflow-y-auto p-5 sm:p-6 shadow-xl">
+            <DriveSyncPanel
+              embedded
+              onClose={() => {
+                if (!driveSync.isBusy) setShowBackupModal(false);
+              }}
+              syncMetadata={syncMetadata}
+              syncSituation={driveSync.syncSituation}
+              localHash={localHash}
+              hasPendingChanges={hasPendingChanges}
+              isConnected={driveSync.isConnected}
+              needsReconnect={driveSync.needsReconnect}
+              googleUserEmail={driveSync.googleUser?.email ?? null}
+              isBusy={driveSync.isBusy}
+              busyLabel={driveSync.busyLabel}
+              statusFeedback={driveSync.statusFeedback}
+              autosaveCountdownLabel={driveSync.autosaveCountdownLabel}
+              snapshots={snapshots}
+              onConnectGoogle={driveSync.connectGoogle}
+              onLinkOfficialFile={driveSync.linkOfficialFile}
+              onSyncNow={driveSync.syncNow}
+              onRestoreBackup={driveSync.requestRestoreFromDrive}
+              onDisconnectGoogle={driveSync.disconnectGoogle}
+              onToggleAutoSync={driveSync.toggleAutoSync}
+              onExportJSON={async () => {
+                const json = await exportBackupJSON();
+                notify('Backup JSON gerado com verificação SHA-256.');
+                return json;
+              }}
+              onImportJSON={async (json) => {
+                const res = await importBackupJSON(json);
+                if (res.ok) notify('Backup restaurado e validado com sucesso.');
+                return res;
+              }}
+              onRestoreLocalSnapshot={(snapState) => {
+                restoreSnapshot(snapState);
+                notify('Snapshot local restaurado.');
+              }}
+            />
+          </div>
+        </div>
+      )}
+
+      <DriveSyncModal
+        modalState={driveSync.modalState}
+        localState={state}
+        isBusy={driveSync.isBusy}
+        onClose={() => {
+          if (!driveSync.isBusy) driveSync.setModalState(null);
+        }}
+        onBindFile={driveSync.bindSpecificFile}
+        onPickWithGooglePicker={driveSync.pickFileWithGooglePicker}
+        onRequestCreateOfficial={driveSync.requestCreateOfficialFile}
+        onConfirmCreateOfficial={driveSync.confirmCreateOfficialFile}
+        onConfirmPush={driveSync.confirmPushToDrive}
+        onConfirmRestore={driveSync.confirmRestoreFromDrive}
+        onResolveConflict={driveSync.resolveConflict}
+      />
     </div>
   );
 }
