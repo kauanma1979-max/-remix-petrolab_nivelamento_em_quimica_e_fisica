@@ -3,6 +3,7 @@ import {
   AITutorBridge,
   AttemptRecord,
   Discipline,
+  DriveResetRecord,
   DriveSyncMetadata,
   EvaluationRecord,
   ExamFocus,
@@ -17,6 +18,7 @@ import {
   VideoStudyStatus,
 } from '../types';
 import {
+  COMPACT_RESET_HISTORY_LIMIT,
   computeProgressHash,
   createBackupEnvelope,
   isMeaningfullyEmptyProgress,
@@ -55,6 +57,140 @@ function generateInstallationId(): string {
   return `inst-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
 }
 
+function generateResetChangeId(): string {
+  if (typeof globalThis.crypto?.randomUUID === 'function') {
+    return `reset-${globalThis.crypto.randomUUID()}`;
+  }
+  return `reset-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+}
+
+export interface IntentionalResetTransactionResult {
+  ok: true;
+  state: StudentProgressState;
+  unknownFields: UnknownEnvelopeFields;
+  localHash: string;
+  localVersion: number;
+  outboxItem: SyncOutboxItem | null;
+  snapshot: LocalSnapshotRecord;
+  changeId: string;
+}
+
+export type IntentionalResetTransactionOutcome =
+  | IntentionalResetTransactionResult
+  | {
+      ok: false;
+      reason: 'SNAPSHOT_FAILED' | 'CONCURRENT_TAB_WRITE' | 'IDB_UNAVAILABLE' | 'TRANSACTION_FAILED';
+      error: string;
+      currentVersion?: number;
+      currentState?: StudentProgressState | null;
+      currentUnknownFields?: UnknownEnvelopeFields | null;
+    };
+
+/**
+ * Executa o reset intencional de progresso com garantia transacional:
+ * 1) Salva obrigatoriamente um snapshot local pré-reset no IndexedDB;
+ * 2) Em caso de falha no snapshot, aborta sem alterar progresso nem outbox;
+ * 3) Grava estado zerado, incrementa localVersion e registra operationType: 'intentional_reset'
+ *    na sync_outbox em UMA única transação IndexedDB.
+ */
+export async function executeIntentionalProgressResetTransaction(params: {
+  currentState: StudentProgressState;
+  currentUnknownFields: UnknownEnvelopeFields;
+  metadata: DriveSyncMetadata;
+  tabId: string;
+  expectedLocalVersion?: number | null;
+  saveSnapshotStrict?: (record: LocalSnapshotRecord) => Promise<void>;
+}): Promise<IntentionalResetTransactionOutcome> {
+  const {
+    currentState,
+    currentUnknownFields,
+    metadata,
+    tabId,
+    expectedLocalVersion,
+    saveSnapshotStrict = saveSnapshotStrictToIndexedDB,
+  } = params;
+
+  const previousHash = await computeProgressHash(currentState, currentUnknownFields);
+  const nowIso = new Date().toISOString();
+  const changeId = generateResetChangeId();
+
+  const preResetSnapshot: LocalSnapshotRecord = {
+    id: `snap-reset-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+    createdAt: nowIso,
+    reason: 'pre_reset',
+    hash: previousHash,
+    state: normalizeLoadedState(currentState),
+  };
+
+  try {
+    await saveSnapshotStrict(preResetSnapshot);
+  } catch (err) {
+    return {
+      ok: false,
+      reason: 'SNAPSHOT_FAILED',
+      error:
+        err instanceof SnapshotPersistenceError
+          ? err.message
+          : 'Não foi possível salvar o snapshot local obrigatório antes de zerar o progresso. Operação abortada sem alterações.',
+    };
+  }
+
+  const freshState = createDefaultState();
+  const freshUnknownFields: UnknownEnvelopeFields = { topLevel: {}, data: {} };
+  const resetHash = await computeProgressHash(freshState, freshUnknownFields);
+
+  const commitRes = await commitLocalStateTransaction({
+    state: freshState,
+    unknownFields: freshUnknownFields,
+    localHash: resetHash,
+    tabId,
+    expectedLocalVersion,
+    outboxDraft: {
+      operationType: 'intentional_reset',
+      accountUid: metadata.boundAccountUid,
+      googleAccountId: metadata.boundGoogleAccountId,
+      drivePermissionId: metadata.boundDrivePermissionId,
+      deviceId: metadata.installationId,
+      tabId,
+      changeId,
+      baseHash: metadata.lastSyncedHash,
+      baseRevision: metadata.lastSyncedRevision,
+      baseHeadRevisionId: metadata.lastSyncedHeadRevisionId,
+      previousHash,
+      snapshotId: preResetSnapshot.id,
+      operationTimestamp: nowIso,
+      localHash: resetHash,
+      stateSnapshot: freshState,
+      unknownFieldsSnapshot: freshUnknownFields,
+    },
+  });
+
+  if (!commitRes.ok) {
+    return {
+      ok: false,
+      reason: commitRes.reason,
+      error:
+        commitRes.reason === 'CONCURRENT_TAB_WRITE'
+          ? 'Outra aba do PetroLab alterou os dados antes do reset. O progresso atual foi recarregado sem sobrescrita.'
+          : 'Falha ao gravar o reset intencional na transação do IndexedDB. O progresso anterior foi preservado.',
+      currentVersion: commitRes.currentVersion,
+      currentState: commitRes.currentState,
+      currentUnknownFields: commitRes.currentUnknownFields,
+    };
+  }
+
+  return {
+    ok: true,
+    state: freshState,
+    unknownFields: freshUnknownFields,
+    localHash: resetHash,
+    localVersion: commitRes.localVersion,
+    outboxItem: commitRes.outboxItem,
+    snapshot: preResetSnapshot,
+    changeId,
+  };
+}
+
 function createDefaultSyncMetadata(installationId?: string): DriveSyncMetadata {
   return {
     installationId: installationId || generateInstallationId(),
@@ -76,6 +212,9 @@ function createDefaultSyncMetadata(installationId?: string): DriveSyncMetadata {
     lastRemoteUpdatedAt: null,
     lastRemoteHeadRevisionId: null,
     lastRemoteServerVersion: null,
+    lastAppliedResetChangeId: null,
+    lastConfirmedReset: null,
+    appliedResetChangeIds: [],
     autoSyncEnabled: true,
     lastError: null,
   };
@@ -83,6 +222,45 @@ function createDefaultSyncMetadata(installationId?: string): DriveSyncMetadata {
 
 function readNullableString(val: unknown): string | null {
   return typeof val === 'string' && val.trim() ? val : null;
+}
+
+function readDriveResetRecord(val: unknown): DriveResetRecord | null {
+  if (!val || typeof val !== 'object' || Array.isArray(val)) return null;
+  const rec = val as Record<string, unknown>;
+  if (
+    typeof rec.changeId !== 'string' ||
+    !rec.changeId.trim() ||
+    typeof rec.timestamp !== 'string' ||
+    !rec.timestamp.trim() ||
+    typeof rec.deviceId !== 'string' ||
+    typeof rec.revision !== 'number' ||
+    !Number.isInteger(rec.revision) ||
+    rec.revision < 1 ||
+    typeof rec.targetSha256 !== 'string' ||
+    !/^[a-f0-9]{64}$/i.test(rec.targetSha256.trim())
+  ) {
+    return null;
+  }
+  return {
+    changeId: rec.changeId.trim(),
+    timestamp: rec.timestamp,
+    deviceId: rec.deviceId,
+    revision: rec.revision,
+    baseHash: readNullableString(rec.baseHash),
+    baseRevision:
+      typeof rec.baseRevision === 'number' && Number.isInteger(rec.baseRevision) && rec.baseRevision >= 0
+        ? rec.baseRevision
+        : 0,
+    baseHeadRevisionId: readNullableString(rec.baseHeadRevisionId),
+    targetSha256: rec.targetSha256.trim().toLowerCase(),
+  };
+}
+
+function readStringArray(val: unknown): string[] {
+  if (!Array.isArray(val)) return [];
+  return val
+    .filter((item): item is string => typeof item === 'string' && item.trim().length > 0)
+    .slice(-COMPACT_RESET_HISTORY_LIMIT);
 }
 
 function loadSyncMetadataFromStorage(): { meta: DriveSyncMetadata; warning: string | null } {
@@ -136,6 +314,9 @@ function loadSyncMetadataFromStorage(): { meta: DriveSyncMetadata; warning: stri
         lastRemoteUpdatedAt: readNullableString(parsed.lastRemoteUpdatedAt),
         lastRemoteHeadRevisionId: readNullableString(parsed.lastRemoteHeadRevisionId),
         lastRemoteServerVersion: readNullableString(parsed.lastRemoteServerVersion),
+        lastAppliedResetChangeId: readNullableString(parsed.lastAppliedResetChangeId),
+        lastConfirmedReset: readDriveResetRecord(parsed.lastConfirmedReset),
+        appliedResetChangeIds: readStringArray(parsed.appliedResetChangeIds),
         autoSyncEnabled:
           typeof parsed.autoSyncEnabled === 'boolean' ? parsed.autoSyncEnabled : true,
         lastError: readNullableString(parsed.lastError),
@@ -170,6 +351,9 @@ function saveCompactMetadataToLocalStorage(meta: DriveSyncMetadata): { ok: boole
       lastRemoteUpdatedAt: meta.lastRemoteUpdatedAt,
       lastRemoteHeadRevisionId: meta.lastRemoteHeadRevisionId,
       lastRemoteServerVersion: meta.lastRemoteServerVersion,
+      lastAppliedResetChangeId: meta.lastAppliedResetChangeId ?? null,
+      lastConfirmedReset: meta.lastConfirmedReset ?? null,
+      appliedResetChangeIds: (meta.appliedResetChangeIds ?? []).slice(-COMPACT_RESET_HISTORY_LIMIT),
       autoSyncEnabled: meta.autoSyncEnabled,
       lastError: meta.lastError,
     };
@@ -308,10 +492,12 @@ export function useProgressStore() {
   }, []);
 
   const reloadStateFromIndexedDB = useCallback(async () => {
-    const [{ state: idbState, unknownFields: idbUnknown, versionMeta }, items] = await Promise.all([
-      loadFromIndexedDB(),
-      listOutboxItemsFromDB(),
-    ]);
+    const [{ state: idbState, unknownFields: idbUnknown, versionMeta }, items, loadedSnapshots] =
+      await Promise.all([
+        loadFromIndexedDB(),
+        listOutboxItemsFromDB(),
+        listSnapshotsFromIndexedDB(),
+      ]);
     if (idbState) {
       commitModeRef.current = 'external_reload';
       setState(idbState);
@@ -324,6 +510,7 @@ export function useProgressStore() {
       setLocalVersion(versionMeta.version);
     }
     setOutboxItems(items);
+    setSnapshots(loadedSnapshots);
   }, []);
 
   // Canal de coordenação entre abas (BroadcastChannel + fallback storage)
@@ -1102,6 +1289,7 @@ export function useProgressStore() {
         unknownFields: unknownFieldsRef.current,
         parentSha256: lineage?.parentSha256 ?? meta.lastSyncedHash,
         baseHeadRevisionId: lineage?.baseHeadRevisionId ?? meta.lastSyncedHeadRevisionId,
+        lastConfirmedReset: meta.lastConfirmedReset ?? null,
       });
       return {
         jsonText: JSON.stringify(envelope, null, 2),
@@ -1119,6 +1307,7 @@ export function useProgressStore() {
       installationId: meta.installationId,
       revision: Math.max(1, meta.lastSyncedRevision),
       unknownFields: unknownFieldsRef.current,
+      lastConfirmedReset: meta.lastConfirmedReset ?? null,
     });
     return JSON.stringify(envelope, null, 2);
   }, []);
@@ -1194,13 +1383,61 @@ export function useProgressStore() {
     [saveLocalSnapshot]
   );
 
-  const resetProgressWithConfirm = useCallback(async () => {
-    await saveLocalSnapshot('manual', stateRef.current);
-    const fresh = createDefaultState();
-    commitModeRef.current = 'mutation';
-    setUnknownFields({ topLevel: {}, data: {} });
-    setState(fresh);
-  }, [saveLocalSnapshot]);
+  const resetProgressWithConfirm = useCallback(async (): Promise<{
+    ok: boolean;
+    error?: string;
+    changeId?: string;
+  }> => {
+    const txResult = await executeIntentionalProgressResetTransaction({
+      currentState: stateRef.current,
+      currentUnknownFields: unknownFieldsRef.current,
+      metadata: syncMetaRef.current,
+      tabId,
+      expectedLocalVersion: localVersionRef.current,
+    });
+
+    if (!txResult.ok) {
+      setStorageWarning(txResult.error);
+      if (txResult.reason === 'CONCURRENT_TAB_WRITE') {
+        if (txResult.currentState) {
+          commitModeRef.current = 'external_reload';
+          setState(txResult.currentState);
+        }
+        if (txResult.currentUnknownFields) {
+          setUnknownFields(txResult.currentUnknownFields);
+        }
+        if (typeof txResult.currentVersion === 'number') {
+          localVersionRef.current = txResult.currentVersion;
+          setLocalVersion(txResult.currentVersion);
+        }
+      }
+      return { ok: false, error: txResult.error };
+    }
+
+    commitModeRef.current = 'external_reload';
+    localVersionRef.current = txResult.localVersion;
+    setLocalVersion(txResult.localVersion);
+    setLocalHash(txResult.localHash);
+    setLocalPersistenceConfirmed(true);
+    setUnknownFields(txResult.unknownFields);
+    setState(txResult.state);
+
+    const [latestOutbox, latestSnapshots] = await Promise.all([
+      listOutboxItemsFromDB(),
+      listSnapshotsFromIndexedDB(),
+    ]);
+    setOutboxItems(latestOutbox);
+    setSnapshots(latestSnapshots);
+
+    tabBusRef.current?.post({
+      type: 'STATE_PERSISTED',
+      sourceTabId: tabId,
+      localVersion: txResult.localVersion,
+      localHash: txResult.localHash,
+    });
+
+    return { ok: true, changeId: txResult.changeId };
+  }, [tabId]);
 
   const activeOutboxCount = useMemo(
     () => outboxItems.length,

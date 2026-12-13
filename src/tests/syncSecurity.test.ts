@@ -1,6 +1,11 @@
 import 'fake-indexeddb/auto';
 import { beforeEach, describe, expect, it } from 'vitest';
+import { CHEMISTRY_TRACK } from '../data/chemistryTrack';
+import { MATH_TRACK } from '../data/mathTrack';
+import { PHYSICS_TRACK } from '../data/physicsTrack';
+import { ALL_QUESTIONS } from '../data/questionBank';
 import { DriveClientError } from '../services/googleDriveClient';
+import { executeIntentionalProgressResetTransaction } from '../store/useProgressStore';
 import {
   AttemptRecord,
   DriveSyncMetadata,
@@ -12,11 +17,15 @@ import {
 } from '../types';
 import {
   classifySyncState,
+  COMPACT_RESET_HISTORY_LIMIT,
   computeProgressHash,
   createBackupEnvelope,
+  isMeaningfullyEmptyProgress,
+  isResetChangeIdAcknowledged,
   mergeProgressStatesSafely,
   OFFICIAL_BACKUP_FILENAME,
   parseAndValidateBackupEnvelope,
+  recordAcknowledgedReset,
   validateAccountBinding,
 } from '../utils/driveSync';
 import {
@@ -1111,3 +1120,1048 @@ describe('PetroLab — Suíte de Segurança e Confiabilidade de Sincronização 
     ).rejects.toThrow(/SHA-256/);
   });
 });
+
+describe('PetroLab — Suíte de Reset Intencional Multidispositivo (14 Novos Cenários)', () => {
+  let server: StatefulDriveMockServer;
+
+  beforeEach(async () => {
+    await deletePetroLabDB();
+    server = new StatefulDriveMockServer();
+    server.registerAccount(TOKEN_A, ACCOUNT_A);
+    server.registerAccount(TOKEN_B, ACCOUNT_B);
+  });
+
+  function makeRichPopulatedState(): StudentProgressState {
+    const s = createDefaultState();
+    s.profile = {
+      name: 'Estudante PetroLab',
+      targetExam: 'Petrobras Operação',
+      createdAt: '2026-01-10T10:00:00.000Z',
+    };
+    s.examFocus = 'operacao';
+    s.mathStages[1].diagnosticCompleted = true;
+    s.mathStages[1].diagnosticScorePercent = 85;
+    s.mathStages[1].completed = true;
+    s.mathStages[1].evaluationCompleted = true;
+    s.mathStages[1].bestEvaluationPercent = 90;
+    s.mathStages[1].selfExplanation = 'Domínio completo de frações, potências e regras de sinais.';
+    s.mathStages[1].studiedSubtopics = ['m1-potenciacao'];
+    s.mathStages[1].masteredSubtopics = ['m1-potenciacao'];
+    if (s.mathStages[2]) s.mathStages[2].unlocked = true;
+
+    s.chemistryStages[1].diagnosticCompleted = true;
+    s.chemistryStages[1].studiedSubtopics = ['q1-atomos'];
+    s.physicsStages[1].studiedSubtopics = ['f1-grandezas'];
+
+    const att = makeAttempt('att-rich-1', 'q1-atomos', true);
+    s.attempts.push(att);
+    if (s.subtopicStats['q1-atomos']) {
+      s.subtopicStats['q1-atomos'] = {
+        ...s.subtopicStats['q1-atomos'],
+        generatedCount: 1,
+        answeredCount: 1,
+        correctCount: 1,
+        attempts: 1,
+        status: 'dominado',
+        lastReviewedAt: att.timestamp,
+      };
+    }
+    s.evaluations.push({
+      id: 'eval-rich-1',
+      discipline: 'matematica',
+      stageNumber: 1,
+      scorePercent: 90,
+      totalQuestions: 5,
+      correctCount: 5,
+      passed: true,
+      selfExplanation: 'Autoexplicação completa validada para avaliação.',
+      weakSubtopics: [],
+      timestamp: '2026-02-01T12:00:00.000Z',
+    });
+    s.generatedQuestionIds.push('q-att-rich-1');
+    s.watchedVideoIds.push('vid-m1');
+    s.videoTopicStatuses = { 'top-m1': 'assistido' };
+    s.favoriteFormulaIds.push('form-1');
+    s.completedBridgeIds = ['bridge-op-1'];
+    s.mathInitialDiagnostic = {
+      completed: true,
+      scorePercent: 80,
+      recommendedModules: [1, 2],
+      weakSkills: ['logaritmos'],
+      completedAt: '2026-01-15T10:00:00.000Z',
+    };
+    s.studySeconds = { matematica: 1800, quimica: 900, fisica: 600 };
+    s.periodicLearningStats.push({
+      challengeType: 'simbolo',
+      correct: true,
+      timestamp: '2026-02-02T10:00:00.000Z',
+      elementSymbol: 'C',
+    });
+    s.lastRecommended = { discipline: 'quimica', stageNumber: 3 };
+    return s;
+  }
+
+  it('Cenário 19 (Reset-1): Navegador novo vazio nunca sobrescreve dados existentes no Google Drive', async () => {
+    const remoteRich = makeRichPopulatedState();
+    const remoteEnv = await createBackupEnvelope({
+      state: remoteRich,
+      installationId: 'inst-brave',
+      revision: 3,
+    });
+    server.seedFile({
+      id: 'file-1',
+      ownerPermissionId: ACCOUNT_A.drivePermissionId!,
+      content: JSON.stringify(remoteEnv),
+    });
+
+    const newBrowserEmpty = createDefaultState();
+    const emptyHash = await computeProgressHash(newBrowserEmpty, EMPTY_UNKNOWN);
+    let meta = createMetadata({
+      installationId: 'inst-new-browser',
+      lastSyncedHash: null,
+      lastSyncedRevision: 0,
+    });
+
+    const cycle = await executeSafeSyncCycle({
+      transport: server.createTransport(),
+      token: TOKEN_A,
+      tabId: 'tab-new-browser',
+      session: ACCOUNT_A,
+      metadata: meta,
+      localState: newBrowserEmpty,
+      localUnknownFields: EMPTY_UNKNOWN,
+      localHash: emptyHash,
+      localPersistenceConfirmed: true,
+      mode: 'auto',
+      updateSyncMetadata: (u) => {
+        meta = typeof u === 'function' ? u(meta) : { ...meta, ...u };
+      },
+    });
+
+    expect(cycle.status).toBe('remote_ahead');
+    expect(server.patchCount).toBe(0);
+    const remoteNow = await inspectRemoteSnapshot(server.createTransport(), TOKEN_A, 'file-1');
+    expect(remoteNow.parsed.sha256).toBe(remoteEnv.sha256);
+    expect(isMeaningfullyEmptyProgress(remoteNow.parsed.state)).toBe(false);
+  });
+
+  it('Cenário 20 (Reset-2): Reset intencional é reconhecido como operação legítima e sincronizado com o Google Drive', async () => {
+    const initialState = makeRichPopulatedState();
+    const initialEnv = await createBackupEnvelope({
+      state: initialState,
+      installationId: 'inst-brave',
+      revision: 1,
+    });
+    const seeded = server.seedFile({
+      id: 'file-1',
+      ownerPermissionId: ACCOUNT_A.drivePermissionId!,
+      content: JSON.stringify(initialEnv),
+    });
+
+    let meta = createMetadata({
+      installationId: 'inst-brave',
+      lastSyncedHash: initialEnv.sha256,
+      lastSyncedRevision: 1,
+      lastSyncedHeadRevisionId: seeded.headRevisionId,
+      lastSyncedServerVersion: String(seeded.version),
+    });
+
+    const resetTx = await executeIntentionalProgressResetTransaction({
+      currentState: initialState,
+      currentUnknownFields: EMPTY_UNKNOWN,
+      metadata: meta,
+      tabId: 'tab-brave',
+      expectedLocalVersion: 0,
+    });
+    expect(resetTx.ok).toBe(true);
+    if (!resetTx.ok) return;
+
+    const syncRes = await executeSafeSyncCycle({
+      transport: server.createTransport(),
+      token: TOKEN_A,
+      tabId: 'tab-brave',
+      session: ACCOUNT_A,
+      metadata: meta,
+      localState: resetTx.state,
+      localUnknownFields: resetTx.unknownFields,
+      localHash: resetTx.localHash,
+      localPersistenceConfirmed: true,
+      mode: 'auto',
+      updateSyncMetadata: (u) => {
+        meta = typeof u === 'function' ? u(meta) : { ...meta, ...u };
+      },
+    });
+
+    expect(syncRes.status).toBe('pushed_confirmed');
+    if (syncRes.status === 'pushed_confirmed') {
+      expect(syncRes.isIntentionalReset).toBe(true);
+      expect(syncRes.confirmedRevision).toBe(2);
+    }
+    expect(server.patchCount).toBe(1);
+
+    const remoteAfter = await inspectRemoteSnapshot(server.createTransport(), TOKEN_A, 'file-1');
+    expect(isMeaningfullyEmptyProgress(remoteAfter.parsed.state)).toBe(true);
+    expect(remoteAfter.parsed.operation?.type).toBe('intentional_reset');
+    expect(remoteAfter.parsed.operation?.changeId).toBe(resetTx.changeId);
+  });
+
+  it('Cenário 21 (Reset-3): Reset intencional é gravado atomicamente na sync_outbox com changeId, snapshotId, previousHash e ordem causal preservada', async () => {
+    const initialState = makeRichPopulatedState();
+    const initialHash = await computeProgressHash(initialState, EMPTY_UNKNOWN);
+    const meta = createMetadata({
+      installationId: 'inst-brave',
+      lastSyncedHash: initialHash,
+      lastSyncedRevision: 4,
+      lastSyncedHeadRevisionId: 'rev-h-4',
+    });
+
+    // Primeiro uma alteração normal pendente
+    const pendingNormal = makeStateWithAttempt('att-before-reset');
+    await commitLocalChange({ state: pendingNormal, metadata: meta, expectedLocalVersion: 0 });
+
+    // Depois o usuário executa reset intencional
+    const resetTx = await executeIntentionalProgressResetTransaction({
+      currentState: pendingNormal,
+      currentUnknownFields: EMPTY_UNKNOWN,
+      metadata: meta,
+      tabId: 'tab-1',
+      expectedLocalVersion: 1,
+    });
+    expect(resetTx.ok).toBe(true);
+    if (!resetTx.ok) return;
+
+    const outboxAfterReset = await listOutboxItemsFromDB();
+    expect(outboxAfterReset).toHaveLength(1);
+    const item = outboxAfterReset[0];
+    expect(item.operationType).toBe('intentional_reset');
+    expect(item.changeId).toBe(resetTx.changeId);
+    expect(item.snapshotId).toBe(resetTx.snapshot.id);
+    expect(item.previousHash).toBeTruthy();
+    expect(item.baseHash).toBe(initialHash);
+    expect(item.baseRevision).toBe(4);
+    expect(item.baseHeadRevisionId).toBe('rev-h-4');
+    expect(item.accountUid).toBe(ACCOUNT_A.firebaseUid);
+    expect(item.googleAccountId).toBe(ACCOUNT_A.googleAccountId);
+    expect(item.deviceId).toBe(meta.installationId);
+    expect(item.localVersion).toBe(2);
+
+    // Estudo posterior antes de sincronizar NÃO deve sobrescrever o item intentional_reset na fila!
+    const postResetStudy = makeStateWithAttempt('att-after-reset');
+    const studyHash = await computeProgressHash(postResetStudy, EMPTY_UNKNOWN);
+    const studyCommit = await commitLocalStateTransaction({
+      state: postResetStudy,
+      unknownFields: EMPTY_UNKNOWN,
+      localHash: studyHash,
+      tabId: 'tab-1',
+      expectedLocalVersion: 2,
+      outboxDraft: {
+        accountUid: meta.boundAccountUid,
+        googleAccountId: meta.boundGoogleAccountId,
+        drivePermissionId: meta.boundDrivePermissionId,
+        deviceId: meta.installationId,
+        tabId: 'tab-1',
+        changeId: `change-${studyHash.slice(0, 12)}`,
+        baseHash: meta.lastSyncedHash,
+        baseRevision: meta.lastSyncedRevision,
+        baseHeadRevisionId: meta.lastSyncedHeadRevisionId,
+        localHash: studyHash,
+        stateSnapshot: postResetStudy,
+        unknownFieldsSnapshot: EMPTY_UNKNOWN,
+      },
+    });
+    expect(studyCommit.ok).toBe(true);
+    const outboxQueue = await listOutboxItemsFromDB();
+    expect(outboxQueue).toHaveLength(2);
+    expect(outboxQueue[0].operationType).toBe('intentional_reset');
+    expect(outboxQueue[1].operationType).toBe('normal');
+  });
+
+  it('Cenário 22 (Reset-4): Falha de rede (HTTP 500 e 401) durante envio do reset preserva fila e não altera o Drive', async () => {
+    const baseState = makeRichPopulatedState();
+    const env1 = await createBackupEnvelope({ state: baseState, installationId: 'inst-brave', revision: 1 });
+    const seeded = server.seedFile({
+      id: 'file-1',
+      ownerPermissionId: ACCOUNT_A.drivePermissionId!,
+      content: JSON.stringify(env1),
+    });
+    let meta = createMetadata({
+      installationId: 'inst-brave',
+      lastSyncedHash: env1.sha256,
+      lastSyncedRevision: 1,
+      lastSyncedHeadRevisionId: seeded.headRevisionId,
+    });
+
+    const resetTx = await executeIntentionalProgressResetTransaction({
+      currentState: baseState,
+      currentUnknownFields: EMPTY_UNKNOWN,
+      metadata: meta,
+      tabId: 'tab-brave',
+      expectedLocalVersion: 0,
+    });
+    expect(resetTx.ok).toBe(true);
+    if (!resetTx.ok) return;
+
+    // 500 Internal Server Error durante PATCH
+    server.hooks.patchHttpFailure = { status: 500, message: 'Server unavailable' };
+    await expect(
+      executeSafeSyncCycle({
+        transport: server.createTransport(),
+        token: TOKEN_A,
+        tabId: 'tab-brave',
+        session: ACCOUNT_A,
+        metadata: meta,
+        localState: resetTx.state,
+        localUnknownFields: resetTx.unknownFields,
+        localHash: resetTx.localHash,
+        localPersistenceConfirmed: true,
+        mode: 'auto',
+        updateSyncMetadata: (u) => {
+          meta = typeof u === 'function' ? u(meta) : { ...meta, ...u };
+        },
+      })
+    ).rejects.toThrow();
+
+    let outbox = await listOutboxItemsFromDB();
+    expect(outbox).toHaveLength(1);
+    expect(outbox[0].operationType).toBe('intentional_reset');
+    expect(outbox[0].changeId).toBe(resetTx.changeId);
+    expect(outbox[0].status).toBe('failed');
+
+    // 401 Token expirado
+    server.hooks.patchHttpFailure = undefined;
+    server.revokeToken(TOKEN_A);
+    await expect(
+      executeSafeSyncCycle({
+        transport: server.createTransport(),
+        token: TOKEN_A,
+        tabId: 'tab-brave',
+        session: ACCOUNT_A,
+        metadata: meta,
+        localState: resetTx.state,
+        localUnknownFields: resetTx.unknownFields,
+        localHash: resetTx.localHash,
+        localPersistenceConfirmed: true,
+        mode: 'auto',
+        updateSyncMetadata: (u) => {
+          meta = typeof u === 'function' ? u(meta) : { ...meta, ...u };
+        },
+      })
+    ).rejects.toBeInstanceOf(DriveClientError);
+
+    outbox = await listOutboxItemsFromDB();
+    expect(outbox).toHaveLength(1);
+    expect(outbox[0].changeId).toBe(resetTx.changeId);
+    expect(server.getFile('file-1')?.content).toBe(JSON.stringify(env1));
+  });
+
+  it('Cenário 23 (Reset-5): Reabertura recupera envio do reset sem PATCH duplicado nem segundo arquivo', async () => {
+    const baseState = makeRichPopulatedState();
+    const env1 = await createBackupEnvelope({ state: baseState, installationId: 'inst-brave', revision: 1 });
+    const seeded = server.seedFile({
+      id: 'file-1',
+      ownerPermissionId: ACCOUNT_A.drivePermissionId!,
+      content: JSON.stringify(env1),
+    });
+    let meta = createMetadata({
+      installationId: 'inst-brave',
+      lastSyncedHash: env1.sha256,
+      lastSyncedRevision: 1,
+      lastSyncedHeadRevisionId: seeded.headRevisionId,
+    });
+
+    const resetTx = await executeIntentionalProgressResetTransaction({
+      currentState: baseState,
+      currentUnknownFields: EMPTY_UNKNOWN,
+      metadata: meta,
+      tabId: 'tab-brave-1',
+      expectedLocalVersion: 0,
+    });
+    expect(resetTx.ok).toBe(true);
+    if (!resetTx.ok) return;
+
+    // Timeout após servidor gravar o reset no Drive
+    server.hooks.timeoutAfterServerWrite = true;
+    await expect(
+      executeSafeSyncCycle({
+        transport: server.createTransport(),
+        token: TOKEN_A,
+        tabId: 'tab-brave-1',
+        session: ACCOUNT_A,
+        metadata: meta,
+        localState: resetTx.state,
+        localUnknownFields: resetTx.unknownFields,
+        localHash: resetTx.localHash,
+        localPersistenceConfirmed: true,
+        mode: 'auto',
+        updateSyncMetadata: (u) => {
+          meta = typeof u === 'function' ? u(meta) : { ...meta, ...u };
+        },
+      })
+    ).rejects.toThrow(/Timeout/);
+
+    expect(server.patchCount).toBe(1);
+
+    // Reabertura lê do IndexedDB e reconcilia via GET sem PATCH duplicado
+    const reloaded = await loadFromIndexedDB();
+    const recovery = await executeSafeSyncCycle({
+      transport: server.createTransport(),
+      token: TOKEN_A,
+      tabId: 'tab-brave-reopen',
+      session: ACCOUNT_A,
+      metadata: meta,
+      localState: reloaded.state!,
+      localUnknownFields: reloaded.unknownFields ?? EMPTY_UNKNOWN,
+      localHash: resetTx.localHash,
+      localPersistenceConfirmed: true,
+      mode: 'auto',
+      updateSyncMetadata: (u) => {
+        meta = typeof u === 'function' ? u(meta) : { ...meta, ...u };
+      },
+    });
+
+    expect(recovery.status).toBe('recovered_in_sync');
+    expect(server.patchCount).toBe(1);
+    expect(server.listAllFiles()).toHaveLength(1);
+    expect(await listOutboxItemsFromDB()).toHaveLength(0);
+    expect(meta.lastConfirmedReset?.changeId).toBe(resetTx.changeId);
+  });
+
+  it('Cenário 24 (Reset-6): Confirmação do reset ocorre somente após GET posterior validar SHA-256, changeId, headRevisionId e version', async () => {
+    const baseState = makeRichPopulatedState();
+    const env1 = await createBackupEnvelope({ state: baseState, installationId: 'inst-brave', revision: 1 });
+    const seeded = server.seedFile({
+      id: 'file-1',
+      ownerPermissionId: ACCOUNT_A.drivePermissionId!,
+      content: JSON.stringify(env1),
+    });
+    let meta = createMetadata({
+      installationId: 'inst-brave',
+      lastSyncedHash: env1.sha256,
+      lastSyncedRevision: 1,
+      lastSyncedHeadRevisionId: seeded.headRevisionId,
+    });
+
+    const resetTx = await executeIntentionalProgressResetTransaction({
+      currentState: baseState,
+      currentUnknownFields: EMPTY_UNKNOWN,
+      metadata: meta,
+      tabId: 'tab-brave',
+      expectedLocalVersion: 0,
+    });
+    expect(resetTx.ok).toBe(true);
+    if (!resetTx.ok) return;
+
+    // Simula que logo após PATCH outro dispositivo sobrescreveu antes do GET de confirmação
+    const rogueState = makeStateWithAttempt('att-after-patch-rogue');
+    const rogueEnv = await createBackupEnvelope({
+      state: rogueState,
+      installationId: 'inst-rogue',
+      revision: 2,
+    });
+    server.hooks.onAfterPatchBeforeGet = () => {
+      server.overwriteFromOtherDevice('file-1', JSON.stringify(rogueEnv));
+      server.hooks.onAfterPatchBeforeGet = undefined;
+    };
+
+    const failConfirm = await executeSafeSyncCycle({
+      transport: server.createTransport(),
+      token: TOKEN_A,
+      tabId: 'tab-brave',
+      session: ACCOUNT_A,
+      metadata: meta,
+      localState: resetTx.state,
+      localUnknownFields: resetTx.unknownFields,
+      localHash: resetTx.localHash,
+      localPersistenceConfirmed: true,
+      mode: 'auto',
+      updateSyncMetadata: (u) => {
+        meta = typeof u === 'function' ? u(meta) : { ...meta, ...u };
+      },
+    });
+
+    expect(failConfirm.status).toBe('conflict');
+    expect(meta.lastSyncedHash).toBe(env1.sha256);
+    expect(meta.lastConfirmedReset ?? null).toBeNull();
+    const outbox = await listOutboxItemsFromDB();
+    expect(outbox[0].status).toBe('conflict');
+  });
+
+  it('Cenário 25 (Reset-7): Chrome recebe e aplica reset originado no Brave salvando snapshot, atualizando localVersion e sem loop', async () => {
+    const sharedState = makeRichPopulatedState();
+    const env1 = await createBackupEnvelope({
+      state: sharedState,
+      installationId: 'inst-brave',
+      revision: 1,
+    });
+    const seeded = server.seedFile({
+      id: 'file-1',
+      ownerPermissionId: ACCOUNT_A.drivePermissionId!,
+      content: JSON.stringify(env1),
+    });
+
+    // Brave executa reset intencional -> Drive agora está na Revisão 2 com intentional_reset
+    const braveResetState = createDefaultState();
+    const resetChangeId = 'reset-from-brave-001';
+    const resetEnv = await createBackupEnvelope({
+      state: braveResetState,
+      installationId: 'inst-brave',
+      revision: 2,
+      parentSha256: env1.sha256,
+      baseHeadRevisionId: seeded.headRevisionId,
+      operation: {
+        type: 'intentional_reset',
+        changeId: resetChangeId,
+        timestamp: '2026-03-01T10:00:00.000Z',
+        deviceId: 'inst-brave',
+        baseHash: env1.sha256,
+        baseRevision: 1,
+        baseHeadRevisionId: seeded.headRevisionId,
+        targetSha256: await computeProgressHash(braveResetState, EMPTY_UNKNOWN),
+      },
+      lastConfirmedReset: {
+        changeId: resetChangeId,
+        timestamp: '2026-03-01T10:00:00.000Z',
+        deviceId: 'inst-brave',
+        revision: 2,
+        baseHash: env1.sha256,
+        baseRevision: 1,
+        baseHeadRevisionId: seeded.headRevisionId,
+        targetSha256: await computeProgressHash(braveResetState, EMPTY_UNKNOWN),
+      },
+    });
+    server.overwriteFromOtherDevice('file-1', JSON.stringify(resetEnv));
+
+    // Chrome tinha o estado da Revisão 1 sincronizado no IndexedDB (sem alterações locais pendentes)
+    const chromeHash = await computeProgressHash(sharedState, EMPTY_UNKNOWN);
+    await commitLocalStateTransaction({
+      state: sharedState,
+      unknownFields: EMPTY_UNKNOWN,
+      localHash: chromeHash,
+      tabId: 'tab-chrome',
+      expectedLocalVersion: 0,
+      outboxDraft: null,
+    });
+    let chromeMeta = createMetadata({
+      installationId: 'inst-chrome',
+      lastSyncedHash: env1.sha256,
+      lastSyncedRevision: 1,
+      lastSyncedHeadRevisionId: seeded.headRevisionId,
+    });
+
+    let reloadedState: StudentProgressState | null = null;
+    const chromeRes = await executeSafeSyncCycle({
+      transport: server.createTransport(),
+      token: TOKEN_A,
+      tabId: 'tab-chrome',
+      session: ACCOUNT_A,
+      metadata: chromeMeta,
+      localState: sharedState,
+      localUnknownFields: EMPTY_UNKNOWN,
+      localHash: chromeHash,
+      localPersistenceConfirmed: true,
+      mode: 'auto',
+      updateSyncMetadata: (u) => {
+        chromeMeta = typeof u === 'function' ? u(chromeMeta) : { ...chromeMeta, ...u };
+      },
+      onReloadFromDisk: (nextS) => {
+        reloadedState = nextS;
+      },
+    });
+
+    expect(chromeRes.status).toBe('applied_remote_reset');
+    if (chromeRes.status === 'applied_remote_reset') {
+      expect(chromeRes.resetChangeId).toBe(resetChangeId);
+      expect(chromeRes.localVersion).toBe(2);
+    }
+    expect(server.patchCount).toBe(0);
+    expect(reloadedState && isMeaningfullyEmptyProgress(reloadedState)).toBe(true);
+
+    // Snapshot anterior do Chrome deve existir obrigatoriamente no IndexedDB
+    const chromeSnaps = await listSnapshotsFromIndexedDB();
+    expect(chromeSnaps.some((s) => s.reason === 'pre_restore' && s.hash === env1.sha256)).toBe(true);
+    expect(chromeMeta.lastSyncedRevision).toBe(2);
+    expect(chromeMeta.lastConfirmedReset?.changeId).toBe(resetChangeId);
+    expect(isResetChangeIdAcknowledged(chromeMeta, resetChangeId)).toBe(true);
+
+    // Próximo ciclo no Chrome confirma in_sync sem PATCH nem reaplicação
+    const idbNow = await loadFromIndexedDB();
+    const secondCycle = await executeSafeSyncCycle({
+      transport: server.createTransport(),
+      token: TOKEN_A,
+      tabId: 'tab-chrome',
+      session: ACCOUNT_A,
+      metadata: chromeMeta,
+      localState: idbNow.state!,
+      localUnknownFields: EMPTY_UNKNOWN,
+      localHash: resetEnv.sha256,
+      localPersistenceConfirmed: true,
+      mode: 'auto',
+      updateSyncMetadata: (u) => {
+        chromeMeta = typeof u === 'function' ? u(chromeMeta) : { ...chromeMeta, ...u };
+      },
+    });
+    expect(secondCycle.status).toBe('in_sync');
+    expect(server.patchCount).toBe(0);
+  });
+
+  it('Cenário 26 (Reset-8): Edge recebe e aplica reset originado no Chrome sem loop e preservando snapshot', async () => {
+    const sharedState = makeRichPopulatedState();
+    const env1 = await createBackupEnvelope({
+      state: sharedState,
+      installationId: 'inst-chrome',
+      revision: 1,
+    });
+    const seeded = server.seedFile({
+      id: 'file-1',
+      ownerPermissionId: ACCOUNT_A.drivePermissionId!,
+      content: JSON.stringify(env1),
+    });
+
+    // Chrome realiza reset intencional
+    let chromeMeta = createMetadata({
+      installationId: 'inst-chrome',
+      lastSyncedHash: env1.sha256,
+      lastSyncedRevision: 1,
+      lastSyncedHeadRevisionId: seeded.headRevisionId,
+    });
+    const resetTx = await executeIntentionalProgressResetTransaction({
+      currentState: sharedState,
+      currentUnknownFields: EMPTY_UNKNOWN,
+      metadata: chromeMeta,
+      tabId: 'tab-chrome',
+      expectedLocalVersion: 0,
+    });
+    expect(resetTx.ok).toBe(true);
+    if (!resetTx.ok) return;
+
+    const chromeSync = await executeSafeSyncCycle({
+      transport: server.createTransport(),
+      token: TOKEN_A,
+      tabId: 'tab-chrome',
+      session: ACCOUNT_A,
+      metadata: chromeMeta,
+      localState: resetTx.state,
+      localUnknownFields: resetTx.unknownFields,
+      localHash: resetTx.localHash,
+      localPersistenceConfirmed: true,
+      mode: 'auto',
+      updateSyncMetadata: (u) => {
+        chromeMeta = typeof u === 'function' ? u(chromeMeta) : { ...chromeMeta, ...u };
+      },
+    });
+    expect(chromeSync.status).toBe('pushed_confirmed');
+
+    // Simula banco limpo do Edge que estava sincronizado na Revisão 1
+    await deletePetroLabDB();
+    await commitLocalStateTransaction({
+      state: sharedState,
+      unknownFields: EMPTY_UNKNOWN,
+      localHash: env1.sha256,
+      tabId: 'tab-edge',
+      expectedLocalVersion: 0,
+      outboxDraft: null,
+    });
+    let edgeMeta = createMetadata({
+      installationId: 'inst-edge',
+      lastSyncedHash: env1.sha256,
+      lastSyncedRevision: 1,
+      lastSyncedHeadRevisionId: seeded.headRevisionId,
+    });
+
+    const edgeSync = await executeSafeSyncCycle({
+      transport: server.createTransport(),
+      token: TOKEN_A,
+      tabId: 'tab-edge',
+      session: ACCOUNT_A,
+      metadata: edgeMeta,
+      localState: sharedState,
+      localUnknownFields: EMPTY_UNKNOWN,
+      localHash: env1.sha256,
+      localPersistenceConfirmed: true,
+      mode: 'auto',
+      updateSyncMetadata: (u) => {
+        edgeMeta = typeof u === 'function' ? u(edgeMeta) : { ...edgeMeta, ...u };
+      },
+    });
+
+    expect(edgeSync.status).toBe('applied_remote_reset');
+    expect(server.patchCount).toBe(1); // Apenas o PATCH do Chrome
+    const edgeSnaps = await listSnapshotsFromIndexedDB();
+    expect(edgeSnaps.some((s) => s.reason === 'pre_restore')).toBe(true);
+    expect(isMeaningfullyEmptyProgress((await loadFromIndexedDB()).state!)).toBe(true);
+  });
+
+  it('Cenário 27 (Reset-9): Dispositivo offline antes do reset não ressuscita progresso antigo mesmo após novo estudo ou compactação do histórico', async () => {
+    const oldState = makeRichPopulatedState();
+    const env1 = await createBackupEnvelope({
+      state: oldState,
+      installationId: 'inst-brave',
+      revision: 1,
+    });
+    const seeded = server.seedFile({
+      id: 'file-1',
+      ownerPermissionId: ACCOUNT_A.drivePermissionId!,
+      content: JSON.stringify(env1),
+    });
+
+    const resetChangeId = 'reset-durable-001';
+    const emptyHash = await computeProgressHash(createDefaultState(), EMPTY_UNKNOWN);
+    const durableResetRec = {
+      changeId: resetChangeId,
+      timestamp: '2026-03-01T10:00:00.000Z',
+      deviceId: 'inst-brave',
+      revision: 2,
+      baseHash: env1.sha256,
+      baseRevision: 1,
+      baseHeadRevisionId: seeded.headRevisionId,
+      targetSha256: emptyHash,
+    };
+
+    // Brave zerou na rev 2 E depois voltou a estudar na rev 3 (logo 'operation' não é mais reset, mas 'lastConfirmedReset' permanece!)
+    const postResetStudy = makeStateWithAttempt('att-brave-fresh-after-reset');
+    const env3 = await createBackupEnvelope({
+      state: postResetStudy,
+      installationId: 'inst-brave',
+      revision: 3,
+      parentSha256: emptyHash,
+      lastConfirmedReset: durableResetRec,
+    });
+    server.overwriteFromOtherDevice('file-1', JSON.stringify(env3));
+
+    // Edge permaneceu offline desde antes do reset (lastSyncedRevision = 1, ou mesmo sem histórico prévio de sync) e editou offline
+    const edgeOfflineState = makeStateWithAttempt('att-edge-offline-stale');
+    let edgeMeta = createMetadata({
+      installationId: 'inst-edge-offline',
+      lastSyncedHash: env1.sha256,
+      lastSyncedRevision: 1,
+      lastSyncedHeadRevisionId: seeded.headRevisionId,
+    });
+    const { hash: edgeHash } = await commitLocalChange({
+      state: edgeOfflineState,
+      metadata: edgeMeta,
+    });
+
+    const reconnectRes = await executeSafeSyncCycle({
+      transport: server.createTransport(),
+      token: TOKEN_A,
+      tabId: 'tab-edge-offline',
+      session: ACCOUNT_A,
+      metadata: edgeMeta,
+      localState: edgeOfflineState,
+      localUnknownFields: EMPTY_UNKNOWN,
+      localHash: edgeHash,
+      localPersistenceConfirmed: true,
+      mode: 'auto',
+      updateSyncMetadata: (u) => {
+        edgeMeta = typeof u === 'function' ? u(edgeMeta) : { ...edgeMeta, ...u };
+      },
+    });
+
+    expect(reconnectRes.status).toBe('conflict');
+    expect(server.patchCount).toBe(0); // Nunca sobrescreve nem ressuscita
+    if (reconnectRes.status === 'conflict') {
+      expect(reconnectRes.context.remoteIntentionalReset?.changeId).toBe(resetChangeId);
+    }
+    const edgeSnaps = await listSnapshotsFromIndexedDB();
+    expect(edgeSnaps.some((s) => s.reason === 'pre_restore' && s.hash === edgeHash)).toBe(true);
+
+    // Compactação de appliedResetChangeIds (> 50 IDs) NÃO remove lastConfirmedReset nem enfraquece proteção
+    let compactedMeta = createMetadata();
+    for (let i = 1; i <= COMPACT_RESET_HISTORY_LIMIT + 15; i += 1) {
+      const patch = recordAcknowledgedReset(compactedMeta, {
+        ...durableResetRec,
+        changeId: i === 1 ? resetChangeId : `reset-hist-${i}`,
+        revision: i,
+      });
+      compactedMeta = { ...compactedMeta, ...patch };
+    }
+    expect(compactedMeta.appliedResetChangeIds).toHaveLength(COMPACT_RESET_HISTORY_LIMIT);
+    expect(compactedMeta.appliedResetChangeIds).not.toContain(resetChangeId);
+    // Mesmo compactado, lastConfirmedReset mantém a última referência confiável da série (rev 65)
+    expect(compactedMeta.lastConfirmedReset?.revision).toBe(COMPACT_RESET_HISTORY_LIMIT + 15);
+    expect(isResetChangeIdAcknowledged(compactedMeta, compactedMeta.lastConfirmedReset?.changeId)).toBe(true);
+  });
+
+  it('Cenário 28 (Reset-10): Falha no snapshot aborta completamente o reset sem apagar progresso nem gravar outbox', async () => {
+    const richState = makeRichPopulatedState();
+    const richHash = await computeProgressHash(richState, EMPTY_UNKNOWN);
+    const meta = createMetadata({
+      lastSyncedHash: richHash,
+      lastSyncedRevision: 2,
+    });
+
+    await commitLocalStateTransaction({
+      state: richState,
+      unknownFields: EMPTY_UNKNOWN,
+      localHash: richHash,
+      tabId: 'tab-1',
+      expectedLocalVersion: 0,
+      outboxDraft: null,
+    });
+
+    const aborted = await executeIntentionalProgressResetTransaction({
+      currentState: richState,
+      currentUnknownFields: EMPTY_UNKNOWN,
+      metadata: meta,
+      tabId: 'tab-1',
+      expectedLocalVersion: 1,
+      saveSnapshotStrict: async () => {
+        throw new SnapshotPersistenceError('Falha simulada de escrita de snapshot');
+      },
+    });
+
+    expect(aborted.ok).toBe(false);
+    if (!aborted.ok) {
+      expect(aborted.reason).toBe('SNAPSHOT_FAILED');
+    }
+
+    const persisted = await loadFromIndexedDB();
+    expect(persisted.state?.attempts).toHaveLength(1);
+    expect(persisted.state?.profile?.name).toBe('Estudante PetroLab');
+    expect(persisted.versionMeta?.version).toBe(1);
+    expect(await listOutboxItemsFromDB()).toHaveLength(0);
+
+    // Também aborta aplicação de reset remoto se o snapshot pre_restore falhar
+    const remoteEmpty = createDefaultState();
+    const remoteResetEnv = await createBackupEnvelope({
+      state: remoteEmpty,
+      installationId: 'inst-brave',
+      revision: 3,
+      parentSha256: richHash,
+      operation: {
+        type: 'intentional_reset',
+        changeId: 'reset-remote-abort-snap',
+        timestamp: '2026-03-01T12:00:00.000Z',
+        deviceId: 'inst-brave',
+        baseHash: richHash,
+        baseRevision: 2,
+        baseHeadRevisionId: null,
+        targetSha256: await computeProgressHash(remoteEmpty, EMPTY_UNKNOWN),
+      },
+    });
+    server.seedFile({
+      id: 'file-1',
+      ownerPermissionId: ACCOUNT_A.drivePermissionId!,
+      content: JSON.stringify(remoteResetEnv),
+    });
+    await expect(
+      executeSafeSyncCycle({
+        transport: server.createTransport(),
+        token: TOKEN_A,
+        tabId: 'tab-1',
+        session: ACCOUNT_A,
+        metadata: meta,
+        localState: richState,
+        localUnknownFields: EMPTY_UNKNOWN,
+        localHash: richHash,
+        localPersistenceConfirmed: true,
+        mode: 'auto',
+        saveLocalSnapshot: async () => {
+          throw new SnapshotPersistenceError('Falha simulada pre_restore');
+        },
+        updateSyncMetadata: () => {},
+      })
+    ).rejects.toBeInstanceOf(SnapshotPersistenceError);
+    expect((await loadFromIndexedDB()).state?.attempts).toHaveLength(1);
+  });
+
+  it('Cenário 29 (Reset-11): Concorrência com alteração remota mais nova gera conflito e bloqueia envio do reset', async () => {
+    const baseState = makeRichPopulatedState();
+    const env1 = await createBackupEnvelope({ state: baseState, installationId: 'inst-brave', revision: 1 });
+    const seeded = server.seedFile({
+      id: 'file-1',
+      ownerPermissionId: ACCOUNT_A.drivePermissionId!,
+      content: JSON.stringify(env1),
+    });
+    let meta = createMetadata({
+      installationId: 'inst-brave',
+      lastSyncedHash: env1.sha256,
+      lastSyncedRevision: 1,
+      lastSyncedHeadRevisionId: seeded.headRevisionId,
+    });
+
+    const resetTx = await executeIntentionalProgressResetTransaction({
+      currentState: baseState,
+      currentUnknownFields: EMPTY_UNKNOWN,
+      metadata: meta,
+      tabId: 'tab-brave',
+      expectedLocalVersion: 0,
+    });
+    expect(resetTx.ok).toBe(true);
+    if (!resetTx.ok) return;
+
+    // Outro dispositivo envia revisão 2 antes do Brave conseguir enviar o reset
+    const remoteNewer = makeStateWithAttempt('att-newer-chrome');
+    const env2 = await createBackupEnvelope({
+      state: remoteNewer,
+      installationId: 'inst-chrome',
+      revision: 2,
+      parentSha256: env1.sha256,
+      baseHeadRevisionId: seeded.headRevisionId,
+    });
+    server.overwriteFromOtherDevice('file-1', JSON.stringify(env2));
+
+    const conflictRes = await executeSafeSyncCycle({
+      transport: server.createTransport(),
+      token: TOKEN_A,
+      tabId: 'tab-brave',
+      session: ACCOUNT_A,
+      metadata: meta,
+      localState: resetTx.state,
+      localUnknownFields: resetTx.unknownFields,
+      localHash: resetTx.localHash,
+      localPersistenceConfirmed: true,
+      mode: 'auto',
+      updateSyncMetadata: (u) => {
+        meta = typeof u === 'function' ? u(meta) : { ...meta, ...u };
+      },
+    });
+
+    expect(conflictRes.status).toBe('conflict');
+    expect(server.patchCount).toBe(0);
+    const outbox = await listOutboxItemsFromDB();
+    expect(outbox[0].status).toBe('conflict');
+  });
+
+  it('Cenário 30 (Reset-12): Repetição de sincronização após reset confirmado não gera PATCH duplicado', async () => {
+    const baseState = makeRichPopulatedState();
+    const env1 = await createBackupEnvelope({ state: baseState, installationId: 'inst-brave', revision: 1 });
+    const seeded = server.seedFile({
+      id: 'file-1',
+      ownerPermissionId: ACCOUNT_A.drivePermissionId!,
+      content: JSON.stringify(env1),
+    });
+    let meta = createMetadata({
+      installationId: 'inst-brave',
+      lastSyncedHash: env1.sha256,
+      lastSyncedRevision: 1,
+      lastSyncedHeadRevisionId: seeded.headRevisionId,
+    });
+
+    const resetTx = await executeIntentionalProgressResetTransaction({
+      currentState: baseState,
+      currentUnknownFields: EMPTY_UNKNOWN,
+      metadata: meta,
+      tabId: 'tab-brave',
+      expectedLocalVersion: 0,
+    });
+    expect(resetTx.ok).toBe(true);
+    if (!resetTx.ok) return;
+
+    const first = await executeSafeSyncCycle({
+      transport: server.createTransport(),
+      token: TOKEN_A,
+      tabId: 'tab-brave',
+      session: ACCOUNT_A,
+      metadata: meta,
+      localState: resetTx.state,
+      localUnknownFields: resetTx.unknownFields,
+      localHash: resetTx.localHash,
+      localPersistenceConfirmed: true,
+      mode: 'auto',
+      updateSyncMetadata: (u) => {
+        meta = typeof u === 'function' ? u(meta) : { ...meta, ...u };
+      },
+    });
+    expect(first.status).toBe('pushed_confirmed');
+    expect(server.patchCount).toBe(1);
+
+    // Repetições subsequentes ficam em in_sync com zero PATCHes adicionais
+    for (let i = 0; i < 3; i += 1) {
+      const repeat = await executeSafeSyncCycle({
+        transport: server.createTransport(),
+        token: TOKEN_A,
+        tabId: 'tab-brave',
+        session: ACCOUNT_A,
+        metadata: meta,
+        localState: resetTx.state,
+        localUnknownFields: resetTx.unknownFields,
+        localHash: resetTx.localHash,
+        localPersistenceConfirmed: true,
+        mode: 'auto',
+        updateSyncMetadata: (u) => {
+          meta = typeof u === 'function' ? u(meta) : { ...meta, ...u };
+        },
+      });
+      expect(repeat.status).toBe('in_sync');
+    }
+    expect(server.patchCount).toBe(1);
+    expect(server.listAllFiles()).toHaveLength(1);
+  });
+
+  it('Cenário 31 (Reset-13): Reset não altera conteúdo pedagógico nem configurações e vínculo de conta/arquivo do Drive', async () => {
+    const mathCountBefore = MATH_TRACK.length;
+    const chemCountBefore = CHEMISTRY_TRACK.length;
+    const physCountBefore = PHYSICS_TRACK.length;
+    const questionCountBefore = ALL_QUESTIONS.length;
+    const firstQuestionPrompt = ALL_QUESTIONS[0]?.prompt;
+
+    const richState = makeRichPopulatedState();
+    const metaBefore = createMetadata({
+      fileId: 'official-drive-file-xyz',
+      installationId: 'inst-preserved',
+      autoSyncEnabled: false,
+      lastSyncedHash: 'a'.repeat(64),
+      lastSyncedRevision: 5,
+    });
+
+    const resetTx = await executeIntentionalProgressResetTransaction({
+      currentState: richState,
+      currentUnknownFields: EMPTY_UNKNOWN,
+      metadata: metaBefore,
+      tabId: 'tab-1',
+      expectedLocalVersion: 0,
+    });
+    expect(resetTx.ok).toBe(true);
+
+    expect(MATH_TRACK.length).toBe(mathCountBefore);
+    expect(CHEMISTRY_TRACK.length).toBe(chemCountBefore);
+    expect(PHYSICS_TRACK.length).toBe(physCountBefore);
+    expect(ALL_QUESTIONS.length).toBe(questionCountBefore);
+    expect(ALL_QUESTIONS[0]?.prompt).toBe(firstQuestionPrompt);
+
+    expect(metaBefore.fileId).toBe('official-drive-file-xyz');
+    expect(metaBefore.boundAccountUid).toBe(ACCOUNT_A.firebaseUid);
+    expect(metaBefore.boundGoogleAccountId).toBe(ACCOUNT_A.googleAccountId);
+    expect(metaBefore.boundDrivePermissionId).toBe(ACCOUNT_A.drivePermissionId);
+    expect(metaBefore.boundProjectId).toBe(ACCOUNT_A.projectId);
+    expect(metaBefore.installationId).toBe('inst-preserved');
+    expect(metaBefore.autoSyncEnabled).toBe(false);
+  });
+
+  it('Cenário 32 (Reset-14): Todos os módulos e históricos do aluno seguem exatamente createDefaultState() após o reset', async () => {
+    const richState = makeRichPopulatedState();
+    const expectedDefault = createDefaultState();
+    const meta = createMetadata({
+      lastSyncedHash: await computeProgressHash(richState, EMPTY_UNKNOWN),
+      lastSyncedRevision: 1,
+    });
+
+    const resetTx = await executeIntentionalProgressResetTransaction({
+      currentState: richState,
+      currentUnknownFields: EMPTY_UNKNOWN,
+      metadata: meta,
+      tabId: 'tab-1',
+      expectedLocalVersion: 0,
+    });
+    expect(resetTx.ok).toBe(true);
+    if (!resetTx.ok) return;
+
+    expect(resetTx.state).toEqual(expectedDefault);
+    expect(resetTx.state.profile).toBeNull();
+    expect(resetTx.state.examFocus).toBe('ambas');
+    expect(resetTx.state.attempts).toEqual([]);
+    expect(resetTx.state.evaluations).toEqual([]);
+    expect(resetTx.state.generatedQuestionIds).toEqual([]);
+    expect(resetTx.state.watchedVideoIds).toEqual([]);
+    expect(resetTx.state.videoTopicStatuses).toEqual({});
+    expect(resetTx.state.favoriteFormulaIds).toEqual([]);
+    expect(resetTx.state.completedBridgeIds).toEqual([]);
+    expect(resetTx.state.mathInitialDiagnostic?.completed).toBe(false);
+    expect(resetTx.state.studySeconds).toEqual({ matematica: 0, quimica: 0, fisica: 0 });
+    expect(resetTx.state.periodicLearningStats).toEqual([]);
+    expect(resetTx.state.lastRecommended).toEqual({ discipline: 'matematica', stageNumber: 1 });
+    expect(isMeaningfullyEmptyProgress(resetTx.state)).toBe(true);
+  });
+});
+

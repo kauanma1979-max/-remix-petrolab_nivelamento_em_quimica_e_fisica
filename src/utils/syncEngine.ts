@@ -4,6 +4,8 @@ import {
   DriveTransport,
 } from '../services/googleDriveClient';
 import {
+  DriveResetOperation,
+  DriveResetRecord,
   DriveSyncMetadata,
   GoogleSessionIdentity,
   LocalSnapshotRecord,
@@ -18,20 +20,27 @@ import {
   computeProgressHash,
   createBackupEnvelope,
   isMeaningfullyEmptyProgress,
+  isResetChangeIdAcknowledged,
   mergeProgressStatesSafely,
   mergeUnknownEnvelopeFields,
   OFFICIAL_BACKUP_FILENAME,
   ParseEnvelopeResult,
   parseAndValidateBackupEnvelope,
+  recordAcknowledgedReset,
   validateAccountBinding,
 } from './driveSync';
 import {
   clearOutboxItemsByIdsInDB,
+  commitLocalStateTransaction,
+  ensureSafetySnapshotInIndexedDB,
+  hasSnapshotInIndexedDB,
   listOutboxItemsFromDB,
   loadFromIndexedDB,
+  saveSnapshotStrictToIndexedDB,
   SnapshotPersistenceError,
   transitionOutboxStatusInDB,
 } from './indexedDbStorage';
+import { normalizeLoadedState } from './progressState';
 import { canGuaranteeCrossTabMutex, runWithCrossTabLock } from './tabCoordinator';
 
 export interface RemoteInspectionResult {
@@ -229,6 +238,8 @@ export type PushConfirmedOutcome =
       remoteUpdatedAt: string | null;
       fileId: string;
       fileName: string;
+      confirmedOperation: DriveResetOperation | null;
+      confirmedLastReset: DriveResetRecord | null;
     }
   | {
       ok: false;
@@ -248,6 +259,8 @@ export async function executeConfirmedPatch(params: {
   remoteBeforePatch: RemoteInspectionResult;
   nextRevision: number;
   outboxItem?: SyncOutboxItem | null;
+  operation?: DriveResetOperation | null;
+  lastConfirmedReset?: DriveResetRecord | null;
   keepalive?: boolean;
 }): Promise<PushConfirmedOutcome> {
   const {
@@ -261,6 +274,8 @@ export async function executeConfirmedPatch(params: {
     remoteBeforePatch,
     nextRevision,
     outboxItem,
+    operation,
+    lastConfirmedReset,
     keepalive,
   } = params;
 
@@ -272,6 +287,8 @@ export async function executeConfirmedPatch(params: {
     unknownFields: unknownFieldsToPush,
     parentSha256: remoteBeforePatch.parsed.sha256,
     baseHeadRevisionId,
+    operation: operation ?? null,
+    lastConfirmedReset: lastConfirmedReset ?? null,
   });
   const jsonText = JSON.stringify(envelope, null, 2);
 
@@ -303,22 +320,29 @@ export async function executeConfirmedPatch(params: {
     });
   }
 
-  // GET obrigatório pós-PATCH (sem cache) para confirmar SHA-256, version e headRevisionId reais
+  // GET obrigatório pós-PATCH (sem cache) para confirmar SHA-256, version, headRevisionId e changeId reais
   const postGet = await inspectRemoteSnapshot(transport, token, fileId);
   const confirmedHeadRevisionId =
     postGet.meta.headRevisionId ?? patchSummary.headRevisionId ?? null;
   const confirmedServerVersion = postGet.meta.version ?? patchSummary.version ?? null;
   const confirmedAt = new Date().toISOString();
 
-  // 1) Se o GET posterior retornou hash ou revisão diferentes do enviado -> escrita concorrente ou falha de gravação
+  const operationMismatch =
+    Boolean(envelope.operation) &&
+    (postGet.parsed.operation?.type !== envelope.operation?.type ||
+      postGet.parsed.operation?.changeId !== envelope.operation?.changeId ||
+      postGet.parsed.operation?.targetSha256 !== envelope.sha256);
+
+  // 1) Se o GET posterior retornou hash, revisão ou changeId diferentes do enviado -> escrita concorrente ou falha de gravação
   if (
     postGet.parsed.sha256 !== envelope.sha256 ||
-    postGet.parsed.revision !== envelope.revision
+    postGet.parsed.revision !== envelope.revision ||
+    operationMismatch
   ) {
     if (outboxItem) {
       await transitionOutboxStatusInDB(outboxItem.id, 'conflict', {
         failureReason:
-          'O GET posterior ao PATCH retornou conteúdo divergente do enviado (escrita concorrente ou confirmação inconsistente).',
+          'O GET posterior ao PATCH retornou conteúdo ou changeId divergente do enviado (escrita concorrente ou confirmação inconsistente).',
       });
     }
     const revEvidence = await investigateIntermediateRevisions({
@@ -351,9 +375,10 @@ export async function executeConfirmedPatch(params: {
         lastSyncedRevision: metadata.lastSyncedRevision,
         intermediateRevisionRecovered: revEvidence.intermediateRevisionRecovered,
         unrecoverableIntermediateRevision: revEvidence.unrecoverableIntermediateRevision,
+        remoteIntentionalReset: postGet.parsed.operation ?? postGet.parsed.lastConfirmedReset ?? null,
         conflictReason:
           revEvidence.reason ??
-          'Divergência detectada no GET posterior ao PATCH entre o hash enviado e o hash confirmado no Google Drive.',
+          'Divergência detectada no GET posterior ao PATCH entre o hash/changeId enviado e o confirmado no Google Drive.',
       },
     };
   }
@@ -415,6 +440,8 @@ export async function executeConfirmedPatch(params: {
     remoteUpdatedAt: postGet.parsed.updatedAt ?? postGet.meta.modifiedTime ?? confirmedAt,
     fileId: postGet.meta.id || fileId,
     fileName: postGet.meta.name || fileName || OFFICIAL_BACKUP_FILENAME,
+    confirmedOperation: postGet.parsed.operation,
+    confirmedLastReset: postGet.parsed.lastConfirmedReset,
   };
 }
 
@@ -434,6 +461,18 @@ export type SyncCycleResult =
       fileName: string;
     }
   | {
+      status: 'applied_remote_reset';
+      confirmedSha256: string;
+      confirmedRevision: number;
+      confirmedHeadRevisionId: string | null;
+      confirmedServerVersion: string | null;
+      confirmedAt: string;
+      remoteUpdatedAt: string | null;
+      fileName: string;
+      resetChangeId: string;
+      localVersion: number;
+    }
+  | {
       status: 'pushed_confirmed';
       confirmedSha256: string;
       confirmedRevision: number;
@@ -443,6 +482,7 @@ export type SyncCycleResult =
       remoteUpdatedAt: string | null;
       fileName: string;
       lockMechanism: 'web_locks' | 'indexeddb_lease';
+      isIntentionalReset?: boolean;
     }
   | {
       status: 'needs_push_confirm';
@@ -450,6 +490,7 @@ export type SyncCycleResult =
       fileName: string;
       nextRevision: number;
       remote: RemoteInspectionResult;
+      isIntentionalReset?: boolean;
     }
   | {
       status: 'remote_ahead';
@@ -476,11 +517,19 @@ export async function executeSafeSyncCycle(params: {
   localPersistenceConfirmed: boolean;
   mode: 'auto' | 'manual';
   openConfirmOnPush?: boolean;
+  saveLocalSnapshot?: (
+    reason: LocalSnapshotRecord['reason'],
+    targetState?: StudentProgressState
+  ) => Promise<LocalSnapshotRecord>;
   updateSyncMetadata: (
     updater: Partial<DriveSyncMetadata> | ((prev: DriveSyncMetadata) => DriveSyncMetadata)
   ) => void;
   onOutboxChanged?: (items: SyncOutboxItem[]) => void;
-  onReloadFromDisk?: (state: StudentProgressState, unknownFields: UnknownEnvelopeFields) => void;
+  onReloadFromDisk?: (
+    state: StudentProgressState,
+    unknownFields: UnknownEnvelopeFields,
+    localVersion?: number
+  ) => void;
 }): Promise<SyncCycleResult> {
   const {
     transport,
@@ -494,6 +543,7 @@ export async function executeSafeSyncCycle(params: {
     localPersistenceConfirmed,
     mode,
     openConfirmOnPush = false,
+    saveLocalSnapshot,
     updateSyncMetadata,
     onOutboxChanged,
     onReloadFromDisk,
@@ -515,6 +565,21 @@ export async function executeSafeSyncCycle(params: {
     };
   }
 
+  const persistSafetySnapshot = async (
+    reason: LocalSnapshotRecord['reason'],
+    targetState: StudentProgressState,
+    targetHash: string
+  ): Promise<LocalSnapshotRecord> => {
+    if (saveLocalSnapshot) {
+      return saveLocalSnapshot(reason, targetState);
+    }
+    return ensureSafetySnapshotInIndexedDB({
+      reason,
+      hash: targetHash,
+      state: targetState,
+    });
+  };
+
   const lockOutcome = await runWithCrossTabLock<SyncCycleResult>({
     lockName: 'petrolab_drive_sync_lock',
     tabId,
@@ -527,17 +592,6 @@ export async function executeSafeSyncCycle(params: {
         listOutboxItemsFromDB(),
       ]);
 
-      const effectiveState = idbSnapshot.state ?? localState;
-      const effectiveUnknown = idbSnapshot.unknownFields ?? localUnknownFields;
-      if (idbSnapshot.state && onReloadFromDisk) {
-        onReloadFromDisk(idbSnapshot.state, effectiveUnknown);
-      }
-
-      const effectiveHash =
-        localHash && !idbSnapshot.state
-          ? localHash
-          : await computeProgressHash(effectiveState, effectiveUnknown);
-
       const activeOutbox = allOutbox.filter(
         (item) =>
           item.status === 'pending' ||
@@ -546,7 +600,31 @@ export async function executeSafeSyncCycle(params: {
           item.status === 'failed' ||
           item.status === 'conflict'
       );
-      const currentOutboxItem = activeOutbox[activeOutbox.length - 1] ?? null;
+
+      // Se há um intentional_reset pendente antes de alterações posteriores, processa o reset em ordem causal primeiro
+      const pendingResetItem =
+        activeOutbox.find((item) => item.operationType === 'intentional_reset') ?? null;
+      const currentOutboxItem = pendingResetItem ?? activeOutbox[activeOutbox.length - 1] ?? null;
+
+      const effectiveState =
+        pendingResetItem && activeOutbox.length > 1
+          ? pendingResetItem.stateSnapshot
+          : (idbSnapshot.state ?? localState);
+      const effectiveUnknown =
+        pendingResetItem && activeOutbox.length > 1
+          ? pendingResetItem.unknownFieldsSnapshot
+          : (idbSnapshot.unknownFields ?? localUnknownFields);
+
+      if (idbSnapshot.state && onReloadFromDisk && !(pendingResetItem && activeOutbox.length > 1)) {
+        onReloadFromDisk(idbSnapshot.state, effectiveUnknown, idbSnapshot.versionMeta?.version);
+      }
+
+      const effectiveHash =
+        pendingResetItem && activeOutbox.length > 1
+          ? pendingResetItem.localHash
+          : localHash && !idbSnapshot.state
+            ? localHash
+            : await computeProgressHash(effectiveState, effectiveUnknown);
 
       // Validação estrita de identidade Google + UID Firebase + projectId + fileId + dono da outbox
       const binding = validateAccountBinding({
@@ -574,6 +652,17 @@ export async function executeSafeSyncCycle(params: {
       const remoteHeadRevisionId = remote.meta.headRevisionId ?? null;
       const remoteServerVersion = remote.meta.version ?? null;
       const remoteUpdatedAt = remote.parsed.updatedAt ?? remote.meta.modifiedTime ?? null;
+
+      const remoteResetRecord: DriveResetRecord | null = remote.parsed.operation
+        ? {
+            ...remote.parsed.operation,
+            revision: remote.parsed.revision,
+          }
+        : (remote.parsed.lastConfirmedReset ?? null);
+
+      const remoteResetPatch = remoteResetRecord
+        ? recordAcknowledgedReset(metadata, remoteResetRecord)
+        : {};
 
       updateSyncMetadata({
         fileId,
@@ -613,6 +702,7 @@ export async function executeSafeSyncCycle(params: {
           lastSyncedHeadRevisionId: remoteHeadRevisionId,
           lastSyncedServerVersion: remoteServerVersion,
           lastConfirmedAt: confirmedAt,
+          ...remoteResetPatch,
           lastError: null,
         });
 
@@ -630,6 +720,7 @@ export async function executeSafeSyncCycle(params: {
 
       const localEmpty = isMeaningfullyEmptyProgress(effectiveState);
       const remoteEmpty = isMeaningfullyEmptyProgress(remote.parsed.state);
+      const isLocalIntentionalReset = currentOutboxItem?.operationType === 'intentional_reset';
 
       // Se havia item marcado em conflito anteriormente, nunca auto-envia
       if (currentOutboxItem?.status === 'conflict') {
@@ -652,6 +743,7 @@ export async function executeSafeSyncCycle(params: {
             remoteUnknownFields: remote.parsed.unknownFields,
             lastSyncedHash: metadata.lastSyncedHash,
             lastSyncedRevision: metadata.lastSyncedRevision,
+            remoteIntentionalReset: remoteResetRecord,
             conflictReason: currentOutboxItem.failureReason ?? undefined,
           },
         };
@@ -668,6 +760,141 @@ export async function executeSafeSyncCycle(params: {
         remoteIsEmpty: remoteEmpty,
         remoteParentSha256: remote.parsed.parentSha256,
       });
+
+      const isRemoteResetAcknowledged = remoteResetRecord
+        ? isResetChangeIdAcknowledged(metadata, remoteResetRecord.changeId)
+        : true;
+
+      // Proteção contra ressurreição de dados por dispositivo que ficou offline antes de um reset remoto
+      const devicePredatesRemoteReset = Boolean(
+        remoteResetRecord &&
+          !isRemoteResetAcknowledged &&
+          (metadata.lastSyncedHash === null ||
+            metadata.lastSyncedRevision < remoteResetRecord.revision ||
+            (currentOutboxItem && currentOutboxItem.baseRevision < remoteResetRecord.revision))
+      );
+
+      const hasActiveLocalOutbox = Boolean(
+        currentOutboxItem &&
+          (currentOutboxItem.status === 'pending' ||
+            currentOutboxItem.status === 'in_flight' ||
+            currentOutboxItem.status === 'awaiting_confirmation' ||
+            currentOutboxItem.status === 'failed')
+      );
+
+      // Se um dispositivo offline possui progresso/alterações locais anteriores a um reset remoto ainda não reconhecido,
+      // NUNCA reenviar automaticamente o progresso antigo: preservar snapshot local e exigir decisão explícita em conflito.
+      if (
+        devicePredatesRemoteReset &&
+        remoteResetRecord &&
+        !localEmpty &&
+        (hasActiveLocalOutbox || comparison === 'local_ahead' || comparison === 'conflict')
+      ) {
+        const conflictReason =
+          'Um reset intencional foi confirmado no Google Drive em outro dispositivo enquanto este computador estava offline ou possuía dados locais não sincronizados. O reenvio automático foi bloqueado para evitar ressurreição de progresso antigo.';
+        await persistSafetySnapshot('pre_restore', effectiveState, effectiveHash);
+        if (currentOutboxItem) {
+          await transitionOutboxStatusInDB(currentOutboxItem.id, 'conflict', {
+            failureReason: conflictReason,
+          });
+          onOutboxChanged?.(await listOutboxItemsFromDB());
+        }
+        return {
+          status: 'conflict',
+          message: conflictReason,
+          context: {
+            status: 'conflict',
+            fileId,
+            fileName: remote.meta.name || metadata.fileName,
+            localHash: effectiveHash,
+            remoteHash: remote.parsed.sha256,
+            remoteRevision: remote.parsed.revision,
+            remoteUpdatedAt,
+            remoteHeadRevisionId,
+            remoteServerVersion,
+            remoteState: remote.parsed.state,
+            remoteUnknownFields: remote.parsed.unknownFields,
+            lastSyncedHash: metadata.lastSyncedHash,
+            lastSyncedRevision: metadata.lastSyncedRevision,
+            remoteIntentionalReset: remoteResetRecord,
+            conflictReason,
+          },
+        };
+      }
+
+      // Propagação multidispositivo automática e segura: outro navegador sem alterações locais reconhece
+      // o intentional_reset confirmado no Drive, salva snapshot local obrigatório e aplica o reset sem loop.
+      if (
+        remote.parsed.operation?.type === 'intentional_reset' &&
+        !isRemoteResetAcknowledged &&
+        !hasActiveLocalOutbox &&
+        comparison === 'remote_ahead'
+      ) {
+        if (!localEmpty) {
+          await persistSafetySnapshot('pre_restore', effectiveState, effectiveHash);
+        }
+
+        const normalizedResetState = normalizeLoadedState(remote.parsed.state);
+        const commitRes = await commitLocalStateTransaction({
+          state: normalizedResetState,
+          unknownFields: remote.parsed.unknownFields,
+          localHash: remote.parsed.sha256,
+          tabId,
+          expectedLocalVersion: idbSnapshot.versionMeta?.version,
+          outboxDraft: null,
+        });
+
+        if (!commitRes.ok) {
+          return {
+            status: 'blocked_local_persistence',
+            message:
+              'Falha ao aplicar o reset intencional remoto no IndexedDB local; dados locais anteriores preservados.',
+          };
+        }
+
+        if (activeOutbox.length > 0) {
+          await clearOutboxItemsByIdsInDB(activeOutbox.map((i) => i.id));
+          onOutboxChanged?.(await listOutboxItemsFromDB());
+        }
+
+        onReloadFromDisk?.(
+          normalizedResetState,
+          remote.parsed.unknownFields,
+          commitRes.localVersion
+        );
+
+        const confirmedAt = new Date().toISOString();
+        updateSyncMetadata({
+          fileId,
+          fileName: remote.meta.name || metadata.fileName || OFFICIAL_BACKUP_FILENAME,
+          lastSyncedHash: remote.parsed.sha256,
+          lastSyncedRevision: remote.parsed.revision,
+          lastSyncedAt: confirmedAt,
+          lastSyncedHeadRevisionId: remoteHeadRevisionId,
+          lastSyncedServerVersion: remoteServerVersion,
+          lastConfirmedAt: confirmedAt,
+          lastRemoteHash: remote.parsed.sha256,
+          lastRemoteRevision: remote.parsed.revision,
+          lastRemoteUpdatedAt: remoteUpdatedAt,
+          lastRemoteHeadRevisionId: remoteHeadRevisionId,
+          lastRemoteServerVersion: remoteServerVersion,
+          ...remoteResetPatch,
+          lastError: null,
+        });
+
+        return {
+          status: 'applied_remote_reset',
+          confirmedSha256: remote.parsed.sha256,
+          confirmedRevision: remote.parsed.revision,
+          confirmedHeadRevisionId: remoteHeadRevisionId,
+          confirmedServerVersion: remoteServerVersion,
+          confirmedAt,
+          remoteUpdatedAt,
+          fileName: remote.meta.name || metadata.fileName || OFFICIAL_BACKUP_FILENAME,
+          resetChangeId: remote.parsed.operation.changeId,
+          localVersion: commitRes.localVersion,
+        };
+      }
 
       // Se a base remota mudou na cabeça (headRevisionId) desde o último sync e temos alterações locais não confirmadas, trata como conflito
       const headChangedUnexpectedly =
@@ -700,6 +927,7 @@ export async function executeSafeSyncCycle(params: {
             remoteUnknownFields: remote.parsed.unknownFields,
             lastSyncedHash: metadata.lastSyncedHash,
             lastSyncedRevision: metadata.lastSyncedRevision,
+            remoteIntentionalReset: remoteResetRecord,
             conflictReason:
               'Outra sessão alterou o arquivo no Google Drive (headRevisionId divergente) enquanto este computador possuía alterações locais.',
           },
@@ -708,13 +936,88 @@ export async function executeSafeSyncCycle(params: {
 
       if (comparison === 'local_ahead') {
         if (localEmpty && !remoteEmpty) {
-          return {
-            status: 'remote_ahead',
-            fileId,
-            fileName: remote.meta.name || metadata.fileName,
-            remote,
-            blockedEmptyLocalPush: true,
-          };
+          // Navegador novo ou estado vazio acidental: NUNCA sobrescreve o Google Drive.
+          if (!isLocalIntentionalReset || !currentOutboxItem) {
+            return {
+              status: 'remote_ahead',
+              fileId,
+              fileName: remote.meta.name || metadata.fileName,
+              remote,
+              blockedEmptyLocalPush: true,
+            };
+          }
+
+          // Reset intencional explícito: exige snapshot pré-reset preservado, baseHash/baseRevision válidos e zero conflito.
+          const hasResetSnapshot = Boolean(
+            currentOutboxItem.snapshotId &&
+              (await hasSnapshotInIndexedDB(currentOutboxItem.snapshotId))
+          );
+          if (!hasResetSnapshot) {
+            const snapErrReason =
+              'Reset intencional bloqueado antes do PATCH: snapshot local obrigatório pré-reset não foi encontrado no IndexedDB.';
+            await transitionOutboxStatusInDB(currentOutboxItem.id, 'conflict', {
+              failureReason: snapErrReason,
+            });
+            onOutboxChanged?.(await listOutboxItemsFromDB());
+            return {
+              status: 'conflict',
+              message: snapErrReason,
+              context: {
+                status: 'conflict',
+                fileId,
+                fileName: remote.meta.name || metadata.fileName,
+                localHash: effectiveHash,
+                remoteHash: remote.parsed.sha256,
+                remoteRevision: remote.parsed.revision,
+                remoteUpdatedAt,
+                remoteHeadRevisionId,
+                remoteServerVersion,
+                remoteState: remote.parsed.state,
+                remoteUnknownFields: remote.parsed.unknownFields,
+                lastSyncedHash: metadata.lastSyncedHash,
+                lastSyncedRevision: metadata.lastSyncedRevision,
+                conflictReason: snapErrReason,
+              },
+            };
+          }
+
+          const baseHashMismatch =
+            !currentOutboxItem.baseHash ||
+            currentOutboxItem.baseHash !== remote.parsed.sha256 ||
+            currentOutboxItem.baseRevision !== remote.parsed.revision ||
+            (Boolean(currentOutboxItem.baseHeadRevisionId) &&
+              Boolean(remoteHeadRevisionId) &&
+              currentOutboxItem.baseHeadRevisionId !== remoteHeadRevisionId);
+
+          if (baseHashMismatch) {
+            const baseErrReason =
+              'O arquivo no Google Drive mudou ou possui base diferente da registrada quando o reset intencional foi solicitado.';
+            await transitionOutboxStatusInDB(currentOutboxItem.id, 'conflict', {
+              failureReason: baseErrReason,
+            });
+            onOutboxChanged?.(await listOutboxItemsFromDB());
+            return {
+              status: 'conflict',
+              message: baseErrReason,
+              context: {
+                status: 'conflict',
+                fileId,
+                fileName: remote.meta.name || metadata.fileName,
+                localHash: effectiveHash,
+                remoteHash: remote.parsed.sha256,
+                remoteRevision: remote.parsed.revision,
+                remoteUpdatedAt,
+                remoteHeadRevisionId,
+                remoteServerVersion,
+                remoteState: remote.parsed.state,
+                remoteUnknownFields: remote.parsed.unknownFields,
+                lastSyncedHash: metadata.lastSyncedHash,
+                lastSyncedRevision: metadata.lastSyncedRevision,
+                remoteIntentionalReset: remoteResetRecord,
+                conflictReason: baseErrReason,
+              },
+            };
+          }
         }
 
         const nextRevision = Math.max(metadata.lastSyncedRevision, remote.parsed.revision) + 1;
@@ -725,8 +1028,30 @@ export async function executeSafeSyncCycle(params: {
             fileName: remote.meta.name || metadata.fileName,
             nextRevision,
             remote,
+            isIntentionalReset: isLocalIntentionalReset,
           };
         }
+
+        const resetOperationPayload: DriveResetOperation | null =
+          isLocalIntentionalReset && currentOutboxItem && localEmpty
+            ? {
+                type: 'intentional_reset',
+                changeId: currentOutboxItem.changeId,
+                timestamp: currentOutboxItem.operationTimestamp ?? currentOutboxItem.createdAt,
+                deviceId: currentOutboxItem.deviceId,
+                baseHash: currentOutboxItem.baseHash,
+                baseRevision: currentOutboxItem.baseRevision,
+                baseHeadRevisionId: currentOutboxItem.baseHeadRevisionId,
+                targetSha256: effectiveHash,
+              }
+            : null;
+
+        const nextLastConfirmedReset: DriveResetRecord | null = resetOperationPayload
+          ? {
+              ...resetOperationPayload,
+              revision: nextRevision,
+            }
+          : (metadata.lastConfirmedReset ?? remote.parsed.lastConfirmedReset ?? null);
 
         const pushOutcome = await executeConfirmedPatch({
           transport,
@@ -739,6 +1064,8 @@ export async function executeSafeSyncCycle(params: {
           remoteBeforePatch: remote,
           nextRevision,
           outboxItem: currentOutboxItem,
+          operation: resetOperationPayload,
+          lastConfirmedReset: nextLastConfirmedReset,
         });
 
         onOutboxChanged?.(await listOutboxItemsFromDB());
@@ -756,6 +1083,15 @@ export async function executeSafeSyncCycle(params: {
           onOutboxChanged?.(await listOutboxItemsFromDB());
         }
 
+        const confirmedResetPatch = pushOutcome.confirmedOperation
+          ? recordAcknowledgedReset(metadata, {
+              ...pushOutcome.confirmedOperation,
+              revision: pushOutcome.confirmedRevision,
+            })
+          : pushOutcome.confirmedLastReset
+            ? { lastConfirmedReset: pushOutcome.confirmedLastReset }
+            : {};
+
         updateSyncMetadata({
           fileId: pushOutcome.fileId,
           fileName: pushOutcome.fileName,
@@ -770,6 +1106,7 @@ export async function executeSafeSyncCycle(params: {
           lastRemoteUpdatedAt: pushOutcome.remoteUpdatedAt,
           lastRemoteHeadRevisionId: pushOutcome.confirmedHeadRevisionId,
           lastRemoteServerVersion: pushOutcome.confirmedServerVersion,
+          ...confirmedResetPatch,
           lastError: null,
         });
 
@@ -783,17 +1120,13 @@ export async function executeSafeSyncCycle(params: {
           remoteUpdatedAt: pushOutcome.remoteUpdatedAt,
           fileName: pushOutcome.fileName,
           lockMechanism: 'web_locks',
+          isIntentionalReset: Boolean(pushOutcome.confirmedOperation),
         };
       }
 
       if (comparison === 'remote_ahead') {
         // Se existe item ativo na outbox que não bate com o remoto, nunca descarta — promove para conflito
-        if (
-          currentOutboxItem &&
-          (currentOutboxItem.status === 'pending' ||
-            currentOutboxItem.status === 'in_flight' ||
-            currentOutboxItem.status === 'awaiting_confirmation')
-        ) {
+        if (hasActiveLocalOutbox && currentOutboxItem) {
           await transitionOutboxStatusInDB(currentOutboxItem.id, 'conflict', {
             failureReason:
               'Alterações locais pendentes na outbox entraram em conflito com atualização remota.',
@@ -815,6 +1148,7 @@ export async function executeSafeSyncCycle(params: {
               remoteUnknownFields: remote.parsed.unknownFields,
               lastSyncedHash: metadata.lastSyncedHash,
               lastSyncedRevision: metadata.lastSyncedRevision,
+              remoteIntentionalReset: remoteResetRecord,
             },
           };
         }
@@ -830,7 +1164,9 @@ export async function executeSafeSyncCycle(params: {
       // Conflict
       if (currentOutboxItem) {
         await transitionOutboxStatusInDB(currentOutboxItem.id, 'conflict', {
-          failureReason: 'Conflito entre alterações locais e versão remota no Google Drive.',
+          failureReason: remoteResetRecord && !isRemoteResetAcknowledged
+            ? 'Conflito entre progresso local e reset intencional confirmado no Google Drive.'
+            : 'Conflito entre alterações locais e versão remota no Google Drive.',
         });
         onOutboxChanged?.(await listOutboxItemsFromDB());
       }
@@ -865,7 +1201,12 @@ export async function executeSafeSyncCycle(params: {
           lastSyncedRevision: metadata.lastSyncedRevision,
           intermediateRevisionRecovered: revEvidence?.intermediateRevisionRecovered,
           unrecoverableIntermediateRevision: revEvidence?.unrecoverableIntermediateRevision,
-          conflictReason: revEvidence?.reason,
+          remoteIntentionalReset: remoteResetRecord,
+          conflictReason:
+            revEvidence?.reason ??
+            (remoteResetRecord && !isRemoteResetAcknowledged
+              ? 'Um reset intencional foi confirmado no Google Drive enquanto este dispositivo possui alterações ou progresso local concorrente.'
+              : undefined),
         },
       };
     },
@@ -945,6 +1286,18 @@ export async function executeSafeConflictResolution(params: {
     waitTimeoutMs: 6_000,
     task: async () => {
       if (choice === 'use_drive') {
+        const remoteIsEmpty = isMeaningfullyEmptyProgress(context.remoteState!);
+        const localIsEmpty = isMeaningfullyEmptyProgress(localState);
+        if (remoteIsEmpty && !localIsEmpty && !context.remoteIntentionalReset) {
+          return {
+            ok: false as const,
+            kind: 'conflict' as const,
+            message:
+              'Aplicação bloqueada por segurança: o backup remoto está vazio sem operação intentional_reset validada.',
+            context,
+          };
+        }
+
         try {
           await applySyncedState({
             nextState: context.remoteState!,
@@ -963,6 +1316,23 @@ export async function executeSafeConflictResolution(params: {
         onOutboxChanged?.(await listOutboxItemsFromDB());
 
         const nowIso = new Date().toISOString();
+        const resetPatch =
+          context.remoteIntentionalReset && context.remoteRevision
+            ? recordAcknowledgedReset(metadata, {
+                changeId: context.remoteIntentionalReset.changeId,
+                timestamp: context.remoteIntentionalReset.timestamp,
+                deviceId: context.remoteIntentionalReset.deviceId,
+                revision:
+                  'revision' in context.remoteIntentionalReset
+                    ? context.remoteIntentionalReset.revision
+                    : context.remoteRevision,
+                baseHash: context.remoteIntentionalReset.baseHash,
+                baseRevision: context.remoteIntentionalReset.baseRevision,
+                baseHeadRevisionId: context.remoteIntentionalReset.baseHeadRevisionId,
+                targetSha256: context.remoteIntentionalReset.targetSha256,
+              })
+            : {};
+
         updateSyncMetadata({
           lastSyncedHash: context.remoteHash,
           lastSyncedRevision: context.remoteRevision ?? metadata.lastSyncedRevision,
@@ -975,12 +1345,15 @@ export async function executeSafeConflictResolution(params: {
           lastRemoteUpdatedAt: context.remoteUpdatedAt,
           lastRemoteHeadRevisionId: context.remoteHeadRevisionId ?? metadata.lastRemoteHeadRevisionId,
           lastRemoteServerVersion: context.remoteServerVersion ?? metadata.lastRemoteServerVersion,
+          ...resetPatch,
           lastError: null,
         });
         return {
           ok: true as const,
           appliedChoice: choice,
-          message: 'Dados do Google Drive aplicados. Snapshot anterior salvo no IndexedDB.',
+          message: context.remoteIntentionalReset
+            ? 'Reset intencional do Google Drive aplicado. Snapshot anterior salvo no IndexedDB.'
+            : 'Dados do Google Drive aplicados. Snapshot anterior salvo no IndexedDB.',
         };
       }
 
@@ -1031,6 +1404,35 @@ export async function executeSafeConflictResolution(params: {
       const allOutbox = await listOutboxItemsFromDB();
       const activeOutbox = allOutbox[allOutbox.length - 1] ?? null;
 
+      const targetIsEmpty = isMeaningfullyEmptyProgress(targetState);
+      const isKeepingLocalReset =
+        choice === 'keep_local' &&
+        targetIsEmpty &&
+        activeOutbox?.operationType === 'intentional_reset';
+
+      const targetHash = await computeProgressHash(targetState, targetUnknown);
+      const resetOp: DriveResetOperation | null =
+        isKeepingLocalReset && activeOutbox
+          ? {
+              type: 'intentional_reset',
+              changeId: activeOutbox.changeId,
+              timestamp: activeOutbox.operationTimestamp ?? activeOutbox.createdAt,
+              deviceId: activeOutbox.deviceId,
+              baseHash: liveRemote.parsed.sha256,
+              baseRevision: liveRemote.parsed.revision,
+              baseHeadRevisionId: liveRemote.meta.headRevisionId ?? null,
+              targetSha256: targetHash,
+            }
+          : null;
+
+      const liveRemoteReset: DriveResetRecord | null = liveRemote.parsed.operation
+        ? { ...liveRemote.parsed.operation, revision: liveRemote.parsed.revision }
+        : (liveRemote.parsed.lastConfirmedReset ?? null);
+
+      const durableLastReset: DriveResetRecord | null = resetOp
+        ? { ...resetOp, revision: nextRevision }
+        : (liveRemoteReset ?? metadata.lastConfirmedReset ?? null);
+
       const pushOutcome = await executeConfirmedPatch({
         transport,
         token,
@@ -1042,6 +1444,8 @@ export async function executeSafeConflictResolution(params: {
         remoteBeforePatch: liveRemote,
         nextRevision,
         outboxItem: activeOutbox,
+        operation: resetOp,
+        lastConfirmedReset: durableLastReset,
       });
 
       if (!pushOutcome.ok) {
@@ -1057,6 +1461,10 @@ export async function executeSafeConflictResolution(params: {
       await clearOutboxItemsByIdsInDB(allOutbox.map((i) => i.id));
       onOutboxChanged?.(await listOutboxItemsFromDB());
 
+      const ackResetPatch = durableLastReset
+        ? recordAcknowledgedReset(metadata, durableLastReset)
+        : {};
+
       updateSyncMetadata({
         lastSyncedHash: pushOutcome.confirmedSha256,
         lastSyncedRevision: pushOutcome.confirmedRevision,
@@ -1069,6 +1477,7 @@ export async function executeSafeConflictResolution(params: {
         lastRemoteUpdatedAt: pushOutcome.remoteUpdatedAt,
         lastRemoteHeadRevisionId: pushOutcome.confirmedHeadRevisionId,
         lastRemoteServerVersion: pushOutcome.confirmedServerVersion,
+        ...ackResetPatch,
         lastError: null,
       });
 

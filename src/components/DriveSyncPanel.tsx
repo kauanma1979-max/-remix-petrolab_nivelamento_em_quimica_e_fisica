@@ -62,6 +62,7 @@ function formatDateTime(iso: string | null): string {
 }
 
 function snapshotReasonLabel(reason: LocalSnapshotRecord['reason']): string {
+  if (reason === 'pre_reset') return 'Antes de zerar progresso';
   if (reason === 'pre_restore') return 'Antes de restaurar Drive';
   if (reason === 'pre_merge') return 'Antes de mesclar conflito';
   if (reason === 'pre_import') return 'Antes de importar JSON';

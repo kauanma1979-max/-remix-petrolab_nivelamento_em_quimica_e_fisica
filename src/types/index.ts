@@ -354,6 +354,30 @@ export interface UnknownEnvelopeFields {
   data: Record<string, unknown>;
 }
 
+export type SyncOperationType = 'normal' | 'intentional_reset';
+
+export interface DriveResetOperation {
+  type: 'intentional_reset';
+  changeId: string;
+  timestamp: string;
+  deviceId: string;
+  baseHash: string | null;
+  baseRevision: number;
+  baseHeadRevisionId: string | null;
+  targetSha256: string;
+}
+
+export interface DriveResetRecord {
+  changeId: string;
+  timestamp: string;
+  deviceId: string;
+  revision: number;
+  baseHash: string | null;
+  baseRevision: number;
+  baseHeadRevisionId: string | null;
+  targetSha256: string;
+}
+
 export interface DriveBackupEnvelope {
   app: 'PetroLab';
   schemaVersion: number;
@@ -363,6 +387,8 @@ export interface DriveBackupEnvelope {
   sha256: string;
   parentSha256?: string | null;
   baseHeadRevisionId?: string | null;
+  operation?: DriveResetOperation;
+  lastConfirmedReset?: DriveResetRecord | null;
   data: StudentProgressState & Record<string, unknown>;
   [key: string]: unknown;
 }
@@ -396,6 +422,9 @@ export interface DriveSyncMetadata {
   lastRemoteUpdatedAt: string | null;
   lastRemoteHeadRevisionId: string | null;
   lastRemoteServerVersion: string | null;
+  lastAppliedResetChangeId?: string | null;
+  lastConfirmedReset?: DriveResetRecord | null;
+  appliedResetChangeIds?: string[];
   autoSyncEnabled: boolean;
   lastError: string | null;
 }
@@ -410,6 +439,7 @@ export type SyncOutboxStatus =
 
 export interface SyncOutboxItem {
   id: string;
+  operationType?: SyncOperationType;
   accountUid: string | null;
   googleAccountId: string | null;
   drivePermissionId: string | null;
@@ -419,6 +449,9 @@ export interface SyncOutboxItem {
   baseHash: string | null;
   baseRevision: number;
   baseHeadRevisionId: string | null;
+  previousHash?: string | null;
+  snapshotId?: string | null;
+  operationTimestamp?: string | null;
   localHash: string;
   localVersion: number;
   stateSnapshot: StudentProgressState;
@@ -433,7 +466,7 @@ export interface SyncOutboxItem {
 export interface LocalSnapshotRecord {
   id: string;
   createdAt: string;
-  reason: 'pre_restore' | 'pre_merge' | 'pre_import' | 'manual';
+  reason: 'pre_reset' | 'pre_restore' | 'pre_merge' | 'pre_import' | 'manual';
   hash: string;
   state: StudentProgressState;
 }
@@ -475,5 +508,6 @@ export interface SyncConflictContext {
   lastSyncedRevision: number;
   intermediateRevisionRecovered?: boolean;
   unrecoverableIntermediateRevision?: boolean;
+  remoteIntentionalReset?: DriveResetRecord | DriveResetOperation | null;
   conflictReason?: string;
 }

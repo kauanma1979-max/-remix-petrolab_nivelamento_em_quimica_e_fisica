@@ -204,6 +204,14 @@ export function DriveSyncModal({
         {/* 3. Confirmação explícita de envio/atualização */}
         {modalState.kind === 'confirm_push' && (
           <div className="space-y-4 text-sm text-[var(--color-text-secondary)]">
+            {modalState.isIntentionalReset && (
+              <div className="flex items-start gap-2.5 rounded-xl border border-[var(--color-warning-border)] bg-[var(--color-warning-soft)] p-3.5 text-xs text-[var(--color-warning-text)]">
+                <AlertTriangle className="h-4 w-4 mt-0.5 shrink-0" aria-hidden="true" />
+                <p>
+                  <strong>Envio de reset intencional:</strong> este computador executou um reset explícito de progresso (com snapshot pré-reset salvo no IndexedDB). Ao confirmar, o backup no Google Drive será atualizado como zerado e poderá zerar outros dispositivos vinculados.
+                </p>
+              </div>
+            )}
             <p>
               Deseja atualizar o arquivo{' '}
               <strong className="font-mono text-[var(--color-text)]">{modalState.fileName}</strong>{' '}
@@ -226,7 +234,7 @@ export function DriveSyncModal({
                 disabled={isBusy}
                 className="btn-primary !min-h-11"
               >
-                Atualizar arquivo no Drive
+                {modalState.isIntentionalReset ? 'Confirmar reset no Drive' : 'Atualizar arquivo no Drive'}
               </button>
             </div>
           </div>
@@ -238,9 +246,19 @@ export function DriveSyncModal({
             <div className="flex items-start gap-2.5 rounded-xl border border-[var(--color-info-border)] bg-[var(--color-info-soft)] p-3.5 text-xs text-[var(--color-info-text)]">
               <ShieldCheck className="h-4 w-4 mt-0.5 shrink-0" aria-hidden="true" />
               <p>
-                O backup do Google Drive possui alterações mais recentes (Revisão{' '}
-                <strong className="tabular-nums">{modalState.remoteRevision}</strong>, atualizado em{' '}
-                {formatIsoPtBr(modalState.remoteUpdatedAt)}). Antes de restaurar, o PetroLab salvará uma cópia automática do estado atual deste computador no IndexedDB.
+                {modalState.remoteIntentionalReset ? (
+                  <>
+                    O backup do Google Drive contém um <strong>reset intencional confirmado</strong>{' '}
+                    (Revisão <strong className="tabular-nums">{modalState.remoteRevision}</strong>, registrado em{' '}
+                    {formatIsoPtBr(modalState.remoteIntentionalReset.timestamp)}). Antes de zerar este computador, o PetroLab salvará uma cópia automática do estado atual no IndexedDB.
+                  </>
+                ) : (
+                  <>
+                    O backup do Google Drive possui alterações mais recentes (Revisão{' '}
+                    <strong className="tabular-nums">{modalState.remoteRevision}</strong>, atualizado em{' '}
+                    {formatIsoPtBr(modalState.remoteUpdatedAt)}). Antes de restaurar, o PetroLab salvará uma cópia automática do estado atual deste computador no IndexedDB.
+                  </>
+                )}
               </p>
             </div>
 
@@ -365,7 +383,11 @@ export function DriveSyncModal({
                   className="btn-secondary !min-h-11 w-full"
                 >
                   <Cloud className="h-4 w-4 text-[var(--color-secondary)]" aria-hidden="true" />
-                  <span>Utilizar dados do Google Drive</span>
+                  <span>
+                    {modalState.context.remoteIntentionalReset
+                      ? 'Aplicar reset do Google Drive (salva snapshot antes)'
+                      : 'Utilizar dados do Google Drive'}
+                  </span>
                 </button>
               </div>
             </div>

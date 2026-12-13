@@ -17,7 +17,7 @@ import {
 interface PerformanceViewProps {
   state: StudentProgressState;
   onOpenStage: (discipline: Discipline, stageNumber: number) => void;
-  onResetProgress: () => void;
+  onResetProgress: () => Promise<{ ok: boolean; error?: string }>;
 }
 
 const STATUS_LABELS: Record<MasteryStatus, { label: string; color: string }> = {
@@ -61,6 +61,8 @@ export function PerformanceView({
   const [statusFilter, setStatusFilter] = useState<'all' | MasteryStatus>('all');
   const [resetFeedback, setResetFeedback] = useState<{ ok: boolean; text: string } | null>(null);
   const [confirmResetOpen, setConfirmResetOpen] = useState(false);
+  const [resetSyncAcknowledged, setResetSyncAcknowledged] = useState(false);
+  const [isResetting, setIsResetting] = useState(false);
 
   const subtopicList = useMemo(() => {
     return Object.values(state.subtopicStats)
@@ -100,7 +102,11 @@ export function PerformanceView({
           <div className="flex flex-wrap items-center gap-2">
             <button
               type="button"
-              onClick={() => setConfirmResetOpen(true)}
+              onClick={() => {
+                setResetSyncAcknowledged(false);
+                setResetFeedback(null);
+                setConfirmResetOpen(true);
+              }}
               className="inline-flex min-h-11 items-center gap-1.5 rounded-lg border border-[var(--color-error-border)] bg-[var(--color-error-soft)] px-3.5 py-2 text-xs font-semibold text-[var(--color-error-text)] hover:opacity-90 cursor-pointer whitespace-nowrap shrink-0"
             >
               <Trash2 className="h-4 w-4" aria-hidden="true" />
@@ -123,28 +129,63 @@ export function PerformanceView({
         )}
 
         {confirmResetOpen && (
-          <div className="mt-4 flex flex-wrap items-center justify-between gap-3 rounded-lg border border-[var(--color-error-border)] bg-[var(--color-error-soft)] p-4 text-sm text-[var(--color-error-text)]">
-            <span className="font-medium">
-              Tem certeza? Isso apagará todo o histórico salvo neste navegador.
-            </span>
-            <div className="flex gap-2">
+          <div className="mt-4 space-y-3 rounded-lg border border-[var(--color-error-border)] bg-[var(--color-error-soft)] p-4 text-sm text-[var(--color-error-text)]">
+            <p className="font-semibold">
+              Atenção: esta operação salvará um snapshot local de segurança, apagará todo o histórico deste navegador e será sincronizada com o Google Drive, podendo zerar o progresso nos demais dispositivos vinculados.
+            </p>
+            <label className="flex items-start gap-2.5 text-xs font-medium cursor-pointer select-none">
+              <input
+                type="checkbox"
+                checked={resetSyncAcknowledged}
+                disabled={isResetting}
+                onChange={(e) => setResetSyncAcknowledged(e.target.checked)}
+                className="mt-0.5 h-4 w-4 rounded border-[var(--color-error-border)] accent-[var(--color-error)]"
+              />
+              <span>
+                Confirmo que desejo zerar o progresso e estou ciente de que este reset será sincronizado com o Google Drive e poderá zerar os demais dispositivos.
+              </span>
+            </label>
+            <div className="flex flex-wrap justify-end gap-2">
               <button
                 type="button"
-                onClick={() => setConfirmResetOpen(false)}
+                disabled={isResetting}
+                onClick={() => {
+                  setConfirmResetOpen(false);
+                  setResetSyncAcknowledged(false);
+                }}
                 className="btn-secondary !min-h-11"
               >
                 Cancelar
               </button>
               <button
                 type="button"
-                onClick={() => {
-                  onResetProgress();
-                  setConfirmResetOpen(false);
-                  setResetFeedback({ ok: true, text: 'Histórico reiniciado do zero.' });
+                disabled={isResetting || !resetSyncAcknowledged}
+                onClick={async () => {
+                  setIsResetting(true);
+                  try {
+                    const res = await onResetProgress();
+                    if (res.ok) {
+                      setConfirmResetOpen(false);
+                      setResetSyncAcknowledged(false);
+                      setResetFeedback({
+                        ok: true,
+                        text: 'Histórico reiniciado do zero com snapshot pré-reset salvo no IndexedDB e registrado para sincronização.',
+                      });
+                    } else {
+                      setResetFeedback({
+                        ok: false,
+                        text:
+                          res.error ||
+                          'Não foi possível concluir o reset com segurança. O progresso anterior foi preservado.',
+                      });
+                    }
+                  } finally {
+                    setIsResetting(false);
+                  }
                 }}
-                className="min-h-11 rounded-lg bg-[var(--color-error)] px-4 py-2 text-xs font-semibold text-white cursor-pointer hover:opacity-95 whitespace-nowrap"
+                className="min-h-11 rounded-lg bg-[var(--color-error)] px-4 py-2 text-xs font-semibold text-white cursor-pointer hover:opacity-95 disabled:opacity-50 disabled:cursor-not-allowed whitespace-nowrap"
               >
-                Confirmar exclusão
+                {isResetting ? 'Salvando snapshot e zerando…' : 'Confirmar exclusão definitiva'}
               </button>
             </div>
           </div>

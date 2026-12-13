@@ -986,9 +986,14 @@ export default function App() {
                 <PerformanceView
                   state={state}
                   onOpenStage={handleOpenStage}
-                  onResetProgress={() => {
-                    void resetProgressWithConfirm();
-                    notify('Progresso reiniciado.');
+                  onResetProgress={async () => {
+                    const res = await resetProgressWithConfirm();
+                    if (res.ok) {
+                      notify('Progresso reiniciado com snapshot de segurança.');
+                    } else {
+                      notify(res.error || 'Reset abortado: progresso preservado.');
+                    }
+                    return res;
                   }}
                 />
               )}

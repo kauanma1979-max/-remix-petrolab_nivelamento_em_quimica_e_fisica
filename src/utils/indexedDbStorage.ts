@@ -228,46 +228,44 @@ export async function commitLocalStateTransaction(
         let committedOutboxItem: SyncOutboxItem | null = null;
         if (params.outboxDraft) {
           const draft = params.outboxDraft;
-          // Evita duplicação: se já existe item 'pending' ou 'failed' para mesma conta+dispositivo, coalesce nele;
-          // se o item existente tem o mesmo localHash e mesma conta, apenas atualiza timestamp/localVersion.
-          const sameHashExisting = existingOutbox.find(
-            (item) =>
-              item.localHash === draft.localHash &&
-              item.accountUid === draft.accountUid &&
-              item.status !== 'conflict' &&
-              item.status !== 'blocked_account_mismatch'
-          );
+          const draftOpType = draft.operationType ?? 'normal';
 
-          if (sameHashExisting) {
-            committedOutboxItem = {
-              ...sameHashExisting,
-              localVersion: nextVersion,
-              updatedAt: nowIso,
-            };
-            outboxStore.put(committedOutboxItem);
-          } else {
-            const reusablePending = existingOutbox.find(
+          if (draftOpType === 'intentional_reset') {
+            // Reset intencional nunca deve herdar changeId de mutação normal nem ser perdido em coalescing.
+            // Se já existe um intentional_reset pendente com mesmo localHash e mesma conta, apenas atualiza metadados locais.
+            const existingReset = existingOutbox.find(
               (item) =>
+                item.operationType === 'intentional_reset' &&
+                item.localHash === draft.localHash &&
                 item.accountUid === draft.accountUid &&
                 item.deviceId === draft.deviceId &&
-                (item.status === 'pending' || item.status === 'failed')
+                item.status !== 'conflict' &&
+                item.status !== 'blocked_account_mismatch'
             );
 
-            if (reusablePending) {
+            if (existingReset) {
               committedOutboxItem = {
-                ...reusablePending,
-                ...draft,
+                ...existingReset,
                 localVersion: nextVersion,
-                stateSnapshot: normalizedState,
-                unknownFieldsSnapshot: params.unknownFields,
-                status: 'pending',
-                failureReason: null,
                 updatedAt: nowIso,
               };
+              outboxStore.put(committedOutboxItem);
             } else {
+              // Remove pendências normais ainda não enviadas do mesmo dispositivo/conta que foram explicitamente zeradas pelo reset
+              existingOutbox
+                .filter(
+                  (item) =>
+                    item.operationType !== 'intentional_reset' &&
+                    item.accountUid === draft.accountUid &&
+                    item.deviceId === draft.deviceId &&
+                    (item.status === 'pending' || item.status === 'failed')
+                )
+                .forEach((obsolete) => outboxStore.delete(obsolete.id));
+
               committedOutboxItem = {
                 id: `outbox-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
                 ...draft,
+                operationType: 'intentional_reset',
                 localVersion: nextVersion,
                 stateSnapshot: normalizedState,
                 unknownFieldsSnapshot: params.unknownFields,
@@ -277,8 +275,77 @@ export async function commitLocalStateTransaction(
                 status: 'pending',
                 failureReason: null,
               };
+              outboxStore.put(committedOutboxItem);
             }
-            outboxStore.put(committedOutboxItem);
+          } else {
+            // Mutação normal: não coalescer sobre um intentional_reset pendente (preserva ordem causal: reset antes do novo estudo).
+            const hasPendingReset = existingOutbox.some(
+              (item) =>
+                item.operationType === 'intentional_reset' &&
+                item.accountUid === draft.accountUid &&
+                item.deviceId === draft.deviceId &&
+                (item.status === 'pending' ||
+                  item.status === 'in_flight' ||
+                  item.status === 'awaiting_confirmation' ||
+                  item.status === 'failed')
+            );
+
+            const sameHashExisting = !hasPendingReset
+              ? existingOutbox.find(
+                  (item) =>
+                    item.operationType !== 'intentional_reset' &&
+                    item.localHash === draft.localHash &&
+                    item.accountUid === draft.accountUid &&
+                    item.status !== 'conflict' &&
+                    item.status !== 'blocked_account_mismatch'
+                )
+              : undefined;
+
+            if (sameHashExisting) {
+              committedOutboxItem = {
+                ...sameHashExisting,
+                localVersion: nextVersion,
+                updatedAt: nowIso,
+              };
+              outboxStore.put(committedOutboxItem);
+            } else {
+              const reusablePending = existingOutbox.find(
+                (item) =>
+                  item.operationType !== 'intentional_reset' &&
+                  item.accountUid === draft.accountUid &&
+                  item.deviceId === draft.deviceId &&
+                  (item.status === 'pending' || item.status === 'failed')
+              );
+
+              if (reusablePending) {
+                committedOutboxItem = {
+                  ...reusablePending,
+                  ...draft,
+                  operationType: 'normal',
+                  localVersion: nextVersion,
+                  stateSnapshot: normalizedState,
+                  unknownFieldsSnapshot: params.unknownFields,
+                  status: 'pending',
+                  failureReason: null,
+                  updatedAt: nowIso,
+                };
+              } else {
+                committedOutboxItem = {
+                  id: `outbox-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+                  ...draft,
+                  operationType: 'normal',
+                  localVersion: nextVersion,
+                  stateSnapshot: normalizedState,
+                  unknownFieldsSnapshot: params.unknownFields,
+                  createdAt: nowIso,
+                  updatedAt: nowIso,
+                  attempts: 0,
+                  status: 'pending',
+                  failureReason: null,
+                };
+              }
+              outboxStore.put(committedOutboxItem);
+            }
           }
         }
 
@@ -490,4 +557,52 @@ export async function listSnapshotsFromIndexedDB(): Promise<LocalSnapshotRecord[
       resolve([]);
     }
   });
+}
+
+export async function hasSnapshotInIndexedDB(snapshotId: string): Promise<boolean> {
+  if (!snapshotId) return false;
+  const db = await openPetroLabDB();
+  if (!db) return false;
+  return new Promise((resolve) => {
+    try {
+      const tx = db.transaction(IDB_SNAPSHOTS_STORE, 'readonly');
+      const req = tx.objectStore(IDB_SNAPSHOTS_STORE).get(snapshotId);
+      let found = false;
+      req.onsuccess = () => {
+        const row = req.result as LocalSnapshotRecord | undefined;
+        found = Boolean(row && row.id === snapshotId && row.state && typeof row.hash === 'string');
+      };
+      tx.oncomplete = () => {
+        db.close();
+        resolve(found);
+      };
+      tx.onerror = () => {
+        db.close();
+        resolve(false);
+      };
+    } catch {
+      db.close();
+      resolve(false);
+    }
+  });
+}
+
+export async function ensureSafetySnapshotInIndexedDB(params: {
+  reason: LocalSnapshotRecord['reason'];
+  hash: string;
+  state: StudentProgressState;
+}): Promise<LocalSnapshotRecord> {
+  const existing = await listSnapshotsFromIndexedDB();
+  const match = existing.find((s) => s.hash === params.hash && s.reason === params.reason);
+  if (match) return match;
+
+  const record: LocalSnapshotRecord = {
+    id: `snap-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+    createdAt: new Date().toISOString(),
+    reason: params.reason,
+    hash: params.hash,
+    state: normalizeLoadedState(params.state),
+  };
+  await saveSnapshotStrictToIndexedDB(record);
+  return record;
 }

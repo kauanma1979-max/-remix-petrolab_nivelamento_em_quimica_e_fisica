@@ -1,6 +1,8 @@
 import {
   AttemptRecord,
   DriveBackupEnvelope,
+  DriveResetOperation,
+  DriveResetRecord,
   DriveSyncMetadata,
   EvaluationRecord,
   GoogleSessionIdentity,
@@ -20,6 +22,7 @@ export const OFFICIAL_BACKUP_FILENAME = 'PETROLAB_NIVELAMENTO_BACKUP.json';
 export const BACKUP_SCHEMA_VERSION = 3;
 export const AUTO_SYNC_DEBOUNCE_MS = 12 * 1000;
 export const AUTOSAVE_INTERVAL_MS = 3 * 60 * 1000;
+export const COMPACT_RESET_HISTORY_LIMIT = 50;
 
 const KNOWN_ENVELOPE_KEYS = new Set([
   'app',
@@ -31,6 +34,8 @@ const KNOWN_ENVELOPE_KEYS = new Set([
   'sha256',
   'parentSha256',
   'baseHeadRevisionId',
+  'operation',
+  'lastConfirmedReset',
   'data',
 ]);
 
@@ -178,6 +183,8 @@ export async function createBackupEnvelope(params: {
   updatedAt?: string;
   parentSha256?: string | null;
   baseHeadRevisionId?: string | null;
+  operation?: DriveResetOperation | null;
+  lastConfirmedReset?: DriveResetRecord | null;
 }): Promise<DriveBackupEnvelope> {
   const {
     state,
@@ -186,6 +193,8 @@ export async function createBackupEnvelope(params: {
     unknownFields,
     parentSha256,
     baseHeadRevisionId,
+    operation,
+    lastConfirmedReset,
   } = params;
   const updatedAt = params.updatedAt ?? new Date().toISOString();
   const dataPayload = buildEnvelopeDataPayload(state, unknownFields);
@@ -202,6 +211,8 @@ export async function createBackupEnvelope(params: {
     sha256,
     ...(parentSha256 ? { parentSha256 } : {}),
     ...(baseHeadRevisionId ? { baseHeadRevisionId } : {}),
+    ...(operation ? { operation: { ...operation, targetSha256: sha256 } } : {}),
+    ...(lastConfirmedReset ? { lastConfirmedReset } : {}),
     data: dataPayload,
   };
 
@@ -220,6 +231,8 @@ export type ParseEnvelopeResult =
       schemaVersion: number;
       parentSha256: string | null;
       baseHeadRevisionId: string | null;
+      operation: DriveResetOperation | null;
+      lastConfirmedReset: DriveResetRecord | null;
       unknownFields: UnknownEnvelopeFields;
     }
   | {
@@ -353,6 +366,104 @@ export async function parseAndValidateBackupEnvelope(
   const baseHeadRevisionId =
     typeof parsed.baseHeadRevisionId === 'string' ? parsed.baseHeadRevisionId : null;
 
+  let validatedOperation: DriveResetOperation | null = null;
+  if (parsed.operation !== undefined && parsed.operation !== null) {
+    if (!isPlainObject(parsed.operation)) {
+      return {
+        ok: false,
+        errorCode: 'INVALID_SCHEMA',
+        error: 'Metadado de operação do backup inválido.',
+      };
+    }
+    const op = parsed.operation;
+    if (
+      op.type !== 'intentional_reset' ||
+      typeof op.changeId !== 'string' ||
+      !op.changeId.trim() ||
+      typeof op.timestamp !== 'string' ||
+      !op.timestamp.trim() ||
+      typeof op.deviceId !== 'string' ||
+      typeof op.targetSha256 !== 'string' ||
+      !/^[a-f0-9]{64}$/i.test(op.targetSha256.trim())
+    ) {
+      return {
+        ok: false,
+        errorCode: 'INVALID_SCHEMA',
+        error: 'Operação intentional_reset malformada no arquivo de backup.',
+      };
+    }
+    if (op.targetSha256.trim().toLowerCase() !== verifiedSha256.toLowerCase()) {
+      return {
+        ok: false,
+        errorCode: 'HASH_MISMATCH',
+        error: 'O hash alvo da operação intentional_reset diverge do SHA-256 validado dos dados.',
+      };
+    }
+    if (!isMeaningfullyEmptyProgress(normalizedState)) {
+      return {
+        ok: false,
+        errorCode: 'INVALID_SCHEMA',
+        error: 'Inconsistência: operação intentional_reset declarada com dados não vazios.',
+      };
+    }
+    validatedOperation = {
+      type: 'intentional_reset',
+      changeId: op.changeId.trim(),
+      timestamp: op.timestamp,
+      deviceId: op.deviceId,
+      baseHash: typeof op.baseHash === 'string' ? op.baseHash : null,
+      baseRevision:
+        typeof op.baseRevision === 'number' && Number.isInteger(op.baseRevision) && op.baseRevision >= 0
+          ? op.baseRevision
+          : 0,
+      baseHeadRevisionId: typeof op.baseHeadRevisionId === 'string' ? op.baseHeadRevisionId : null,
+      targetSha256: verifiedSha256,
+    };
+  }
+
+  let validatedLastReset: DriveResetRecord | null = null;
+  if (parsed.lastConfirmedReset !== undefined && parsed.lastConfirmedReset !== null) {
+    if (!isPlainObject(parsed.lastConfirmedReset)) {
+      return {
+        ok: false,
+        errorCode: 'INVALID_SCHEMA',
+        error: 'Histórico durável lastConfirmedReset malformado no arquivo de backup.',
+      };
+    }
+    const rec = parsed.lastConfirmedReset;
+    if (
+      typeof rec.changeId !== 'string' ||
+      !rec.changeId.trim() ||
+      typeof rec.timestamp !== 'string' ||
+      !rec.timestamp.trim() ||
+      typeof rec.deviceId !== 'string' ||
+      typeof rec.revision !== 'number' ||
+      !Number.isInteger(rec.revision) ||
+      rec.revision < 1 ||
+      typeof rec.targetSha256 !== 'string' ||
+      !/^[a-f0-9]{64}$/i.test(rec.targetSha256.trim())
+    ) {
+      return {
+        ok: false,
+        errorCode: 'INVALID_SCHEMA',
+        error: 'Campos obrigatórios de lastConfirmedReset inválidos no backup.',
+      };
+    }
+    validatedLastReset = {
+      changeId: rec.changeId.trim(),
+      timestamp: rec.timestamp,
+      deviceId: rec.deviceId,
+      revision: rec.revision,
+      baseHash: typeof rec.baseHash === 'string' ? rec.baseHash : null,
+      baseRevision:
+        typeof rec.baseRevision === 'number' && Number.isInteger(rec.baseRevision) && rec.baseRevision >= 0
+          ? rec.baseRevision
+          : 0,
+      baseHeadRevisionId: typeof rec.baseHeadRevisionId === 'string' ? rec.baseHeadRevisionId : null,
+      targetSha256: rec.targetSha256.trim().toLowerCase(),
+    };
+  }
+
   return {
     ok: true,
     state: normalizedState,
@@ -364,6 +475,8 @@ export async function parseAndValidateBackupEnvelope(
     schemaVersion,
     parentSha256,
     baseHeadRevisionId,
+    operation: validatedOperation,
+    lastConfirmedReset: validatedLastReset,
     unknownFields,
   };
 }
@@ -495,6 +608,42 @@ export function classifySyncState(params: {
   if (localChanged && remoteChanged) return 'conflict';
 
   return 'conflict';
+}
+
+export function isResetChangeIdAcknowledged(
+  metadata: DriveSyncMetadata,
+  changeId: string | null | undefined
+): boolean {
+  if (!changeId) return true;
+  if (metadata.lastAppliedResetChangeId === changeId) return true;
+  if (metadata.lastConfirmedReset?.changeId === changeId) return true;
+  return Array.isArray(metadata.appliedResetChangeIds)
+    ? metadata.appliedResetChangeIds.includes(changeId)
+    : false;
+}
+
+export function recordAcknowledgedReset(
+  metadata: DriveSyncMetadata,
+  reset: DriveResetRecord
+): Pick<
+  DriveSyncMetadata,
+  'lastAppliedResetChangeId' | 'lastConfirmedReset' | 'appliedResetChangeIds'
+> {
+  const existingIds = Array.isArray(metadata.appliedResetChangeIds)
+    ? metadata.appliedResetChangeIds
+    : [];
+  const filtered = existingIds.filter((id) => id !== reset.changeId);
+  const nextIds = [...filtered, reset.changeId].slice(-COMPACT_RESET_HISTORY_LIMIT);
+
+  const currentLast = metadata.lastConfirmedReset ?? null;
+  const nextLastConfirmedReset =
+    !currentLast || reset.revision >= currentLast.revision ? reset : currentLast;
+
+  return {
+    lastAppliedResetChangeId: reset.changeId,
+    lastConfirmedReset: nextLastConfirmedReset,
+    appliedResetChangeIds: nextIds,
+  };
 }
 
 export type AccountBindingValidationResult =
