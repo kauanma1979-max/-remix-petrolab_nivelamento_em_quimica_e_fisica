@@ -85,9 +85,12 @@ const NAV_ITEMS: {
 
 export default function App() {
   const {
+    tabId,
     state,
     isHydrated,
     localHash,
+    localPersistenceConfirmed,
+    outboxItems,
     hasPendingChanges,
     syncMetadata,
     unknownFields,
@@ -95,6 +98,9 @@ export default function App() {
     storageWarning,
     dismissStorageWarning,
     updateSyncMetadata,
+    refreshOutboxFromDB,
+    reloadStateFromIndexedDB,
+    broadcastSyncCompleted,
     saveLocalSnapshot,
     setProfile,
     setExamFocus,
@@ -155,16 +161,22 @@ export default function App() {
   );
 
   const driveSync = useDriveSync({
+    tabId,
     state,
     isHydrated,
     localHash,
+    localPersistenceConfirmed,
     hasPendingChanges,
+    outboxItems,
     syncMetadata,
     unknownFields,
     updateSyncMetadata,
     saveLocalSnapshot,
     buildBackupEnvelopeText,
     applySyncedState,
+    refreshOutboxFromDB,
+    reloadStateFromIndexedDB,
+    broadcastSyncCompleted,
     notify,
   });
 
@@ -199,7 +211,13 @@ export default function App() {
           setMobileMenuOpen(false);
           notify('Progresso restaurado e validado com SHA-256.', {
             label: 'Desfazer',
-            action: () => restoreSnapshot(previousSnapshot),
+            action: () => {
+              void restoreSnapshot(previousSnapshot).then((undoRes) => {
+                if (!undoRes.ok) {
+                  notify(undoRes.error || 'Falha ao salvar snapshot antes de desfazer.');
+                }
+              });
+            },
           });
         } else {
           notify(res.error || 'Arquivo inválido. Use um backup JSON válido do PetroLab.');
@@ -437,23 +455,89 @@ export default function App() {
             type="button"
             onClick={() => setShowBackupModal(true)}
             className="btn-secondary min-h-10 px-3 text-xs"
-            aria-label="Abrir configurações de backup e Google Drive"
+            aria-label="Abrir configurações de backup e sincronização automática Google Drive"
+            title={
+              driveSync.needsReconnect && !driveSync.isConnected && syncMetadata.fileId
+                ? 'Sessão do Google expirada — clique para reconectar e retomar a sincronização automática'
+                : 'Backup e sincronização automática com Google Drive'
+            }
           >
             <Cloud
               className={`h-4 w-4 ${
-                driveSync.syncSituation === 'conflito'
+                driveSync.syncSituation === 'conflito' ||
+                driveSync.syncSituation === 'bloqueado_conta' ||
+                driveSync.syncSituation === 'bloqueado_concorrencia'
                   ? 'text-[var(--color-error)]'
-                  : driveSync.syncSituation === 'pendente' || driveSync.syncSituation === 'offline'
+                  : driveSync.needsReconnect && !driveSync.isConnected && syncMetadata.fileId
                     ? 'text-[var(--color-warning)]'
-                    : driveSync.syncSituation === 'sincronizado'
-                      ? 'text-[var(--color-success)]'
-                      : driveSync.isConnected
-                        ? 'text-[var(--color-primary)]'
-                        : 'text-[var(--color-text-muted)]'
+                    : driveSync.syncSituation === 'verificando'
+                      ? 'text-[var(--color-primary)] animate-pulse'
+                      : driveSync.syncSituation === 'pendente' || driveSync.syncSituation === 'offline'
+                        ? 'text-[var(--color-warning)]'
+                        : driveSync.syncSituation === 'sincronizado'
+                          ? 'text-[var(--color-success)]'
+                          : driveSync.isConnected
+                            ? 'text-[var(--color-primary)]'
+                            : 'text-[var(--color-text-muted)]'
               }`}
               aria-hidden="true"
             />
             <span className="hidden sm:inline">Backup &amp; Drive</span>
+            {(() => {
+              if (
+                driveSync.syncSituation === 'bloqueado_conta' ||
+                driveSync.syncSituation === 'bloqueado_concorrencia'
+              ) {
+                return (
+                  <span className="hidden md:inline font-semibold text-[var(--color-error)]">
+                    · Bloqueado
+                  </span>
+                );
+              }
+              if (driveSync.syncSituation === 'conflito') {
+                return (
+                  <span className="hidden md:inline font-semibold text-[var(--color-error)]">
+                    · Conflito
+                  </span>
+                );
+              }
+              if (driveSync.needsReconnect && !driveSync.isConnected && syncMetadata.fileId) {
+                return (
+                  <span className="hidden md:inline font-semibold text-[var(--color-warning)]">
+                    · Reconectar
+                  </span>
+                );
+              }
+              if (driveSync.syncSituation === 'verificando') {
+                return (
+                  <span className="hidden md:inline font-semibold text-[var(--color-primary)]">
+                    · Sincronizando…
+                  </span>
+                );
+              }
+              if (driveSync.syncSituation === 'offline') {
+                return (
+                  <span className="hidden md:inline font-semibold text-[var(--color-warning)]">
+                    · Offline
+                  </span>
+                );
+              }
+              if (driveSync.syncSituation === 'sincronizado') {
+                return (
+                  <span className="hidden md:inline font-semibold text-[var(--color-success)]">
+                    · Sincronizado
+                  </span>
+                );
+              }
+              if (driveSync.syncSituation === 'pendente') {
+                return (
+                  <span className="hidden md:inline font-semibold text-[var(--color-warning)]">
+                    · Pendente
+                  </span>
+                );
+              }
+              return null;
+            })()}
           </button>
 
           <div ref={utilitiesMenuRef} className="relative">
@@ -1166,6 +1250,10 @@ export default function App() {
               syncSituation={driveSync.syncSituation}
               localHash={localHash}
               hasPendingChanges={hasPendingChanges}
+              localPersistenceConfirmed={localPersistenceConfirmed}
+              outboxItems={outboxItems}
+              accountBlockedReason={driveSync.accountBlockedReason}
+              concurrencyBlockedReason={driveSync.concurrencyBlockedReason}
               isConnected={driveSync.isConnected}
               needsReconnect={driveSync.needsReconnect}
               googleUserEmail={driveSync.googleUser?.email ?? null}
@@ -1190,9 +1278,14 @@ export default function App() {
                 if (res.ok) notify('Backup restaurado e validado com sucesso.');
                 return res;
               }}
-              onRestoreLocalSnapshot={(snapState) => {
-                restoreSnapshot(snapState);
-                notify('Snapshot local restaurado.');
+              onRestoreLocalSnapshot={async (snapState) => {
+                const res = await restoreSnapshot(snapState);
+                if (res.ok) {
+                  notify('Snapshot local restaurado.');
+                } else {
+                  notify(res.error || 'Falha ao salvar snapshot de segurança.');
+                }
+                return res;
               }}
             />
           </div>

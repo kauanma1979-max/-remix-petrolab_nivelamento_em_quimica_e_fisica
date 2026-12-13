@@ -1,5 +1,6 @@
 import { initializeApp, getApps } from 'firebase/app';
 import {
+  getAdditionalUserInfo,
   getAuth,
   GoogleAuthProvider,
   onAuthStateChanged,
@@ -7,6 +8,7 @@ import {
   User,
 } from 'firebase/auth';
 import firebaseConfig from '../../firebase-applet-config.json';
+import { GoogleSessionIdentity } from '../types';
 import { OFFICIAL_BACKUP_FILENAME } from '../utils/driveSync';
 
 const DRIVE_FILE_SCOPE = 'https://www.googleapis.com/auth/drive.file';
@@ -22,6 +24,8 @@ provider.addScope(DRIVE_FILE_SCOPE);
 // Token mantido exclusivamente em memória (nunca salvo em localStorage, sessionStorage ou JSON)
 let isSigningIn = false;
 let cachedAccessToken: string | null = null;
+let cachedGoogleSubByUid = new Map<string, string>();
+let cachedDriveAboutByToken = new Map<string, DriveAboutUser>();
 
 export type DriveErrorCode =
   | 'AUTH_EXPIRED'
@@ -49,6 +53,55 @@ export interface DriveFileSummary {
   modifiedTime?: string;
   trashed?: boolean;
   size?: string;
+  headRevisionId?: string;
+  version?: string;
+  md5Checksum?: string;
+}
+
+export interface DriveAboutUser {
+  permissionId: string | null;
+  emailAddress: string | null;
+  displayName: string | null;
+}
+
+export interface DriveRevisionSummary {
+  id: string;
+  modifiedTime?: string;
+  size?: string;
+  keepForever?: boolean;
+}
+
+export interface DriveTransport {
+  findOfficialBackupFiles: (token: string) => Promise<DriveFileSummary[]>;
+  getDriveFileMetadata: (token: string, fileId: string) => Promise<DriveFileSummary>;
+  downloadDriveFileContent: (token: string, fileId: string) => Promise<string>;
+  createOfficialBackupFile: (token: string, jsonText: string) => Promise<DriveFileSummary>;
+  updateOfficialBackupFile: (
+    token: string,
+    fileId: string,
+    jsonText: string,
+    options?: { keepalive?: boolean }
+  ) => Promise<DriveFileSummary>;
+  getDriveAboutUser: (token: string) => Promise<DriveAboutUser>;
+  listDriveFileRevisions: (token: string, fileId: string) => Promise<DriveRevisionSummary[]>;
+  downloadDriveRevisionContent: (
+    token: string,
+    fileId: string,
+    revisionId: string
+  ) => Promise<string>;
+}
+
+export function getFirebaseProjectId(): string {
+  return typeof firebaseConfig?.projectId === 'string' ? firebaseConfig.projectId : '';
+}
+
+export function resolveGoogleProviderUid(user: User | null): string | null {
+  if (!user) return null;
+  const googleProvider = user.providerData?.find((p) => p?.providerId === 'google.com');
+  if (googleProvider?.uid && googleProvider.uid.trim()) {
+    return googleProvider.uid.trim();
+  }
+  return cachedGoogleSubByUid.get(user.uid) ?? null;
 }
 
 export function initGoogleAuth(
@@ -70,7 +123,11 @@ export function initGoogleAuth(
   });
 }
 
-export async function googleSignIn(): Promise<{ user: User; accessToken: string }> {
+export async function googleSignIn(): Promise<{
+  user: User;
+  accessToken: string;
+  identity: GoogleSessionIdentity;
+}> {
   if (typeof navigator !== 'undefined' && navigator.onLine === false) {
     throw new DriveClientError(
       'OFFLINE',
@@ -88,7 +145,18 @@ export async function googleSignIn(): Promise<{ user: User; accessToken: string 
       );
     }
     cachedAccessToken = credential.accessToken;
-    return { user: result.user, accessToken: cachedAccessToken };
+
+    const additional = getAdditionalUserInfo(result);
+    const profileSub =
+      additional?.profile && typeof (additional.profile as { sub?: unknown }).sub === 'string'
+        ? ((additional.profile as { sub: string }).sub || '').trim()
+        : '';
+    if (profileSub) {
+      cachedGoogleSubByUid.set(result.user.uid, profileSub);
+    }
+
+    const identity = await resolveGoogleSessionIdentity(result.user, cachedAccessToken);
+    return { user: result.user, accessToken: cachedAccessToken, identity };
   } catch (err) {
     if (err instanceof DriveClientError) throw err;
     const code = (err as { code?: string })?.code ?? '';
@@ -107,6 +175,36 @@ export async function googleSignIn(): Promise<{ user: User; accessToken: string 
   }
 }
 
+export async function resolveGoogleSessionIdentity(
+  user: User,
+  token: string,
+  transport: Pick<DriveTransport, 'getDriveAboutUser'> = { getDriveAboutUser }
+): Promise<GoogleSessionIdentity> {
+  const googleAccountId = resolveGoogleProviderUid(user);
+  let about: DriveAboutUser = {
+    permissionId: null,
+    emailAddress: user.email,
+    displayName: user.displayName,
+  };
+  try {
+    about = await transport.getDriveAboutUser(token);
+  } catch (err) {
+    // Se token expirou (401), propaga erro de autenticação; caso contrário mantém null para bloqueio explícito
+    if (err instanceof DriveClientError && err.code === 'AUTH_EXPIRED') {
+      throw err;
+    }
+  }
+
+  return {
+    firebaseUid: user.uid,
+    googleAccountId,
+    drivePermissionId: about.permissionId,
+    email: about.emailAddress ?? user.email,
+    displayName: about.displayName ?? user.displayName,
+    projectId: getFirebaseProjectId(),
+  };
+}
+
 export function getInMemoryAccessToken(): string | null {
   return cachedAccessToken;
 }
@@ -117,6 +215,7 @@ export function clearInMemoryAccessToken(): void {
 
 export async function googleSignOut(): Promise<void> {
   cachedAccessToken = null;
+  cachedDriveAboutByToken = new Map<string, DriveAboutUser>();
   await auth.signOut();
 }
 
@@ -136,9 +235,11 @@ async function driveFetch(
   }
 
   let res: Response;
+  const method = (init?.method ?? 'GET').toUpperCase();
   try {
     res = await fetch(url, {
       ...init,
+      cache: method === 'GET' ? 'no-store' : init?.cache,
       headers: {
         Authorization: `Bearer ${token}`,
         ...(init?.headers ?? {}),
@@ -153,6 +254,7 @@ async function driveFetch(
 
   if (res.status === 401) {
     cachedAccessToken = null;
+    cachedDriveAboutByToken.delete(token);
     throw new DriveClientError(
       'AUTH_EXPIRED',
       'A sessão do Google Drive expirou (401). Conecte novamente para continuar.',
@@ -190,11 +292,41 @@ async function driveFetch(
   return res;
 }
 
+const DRIVE_FILE_FIELDS = 'id,name,modifiedTime,trashed,size,headRevisionId,version,md5Checksum';
+
+export async function getDriveAboutUser(token: string): Promise<DriveAboutUser> {
+  const cached = cachedDriveAboutByToken.get(token);
+  if (cached) return cached;
+
+  const params = new URLSearchParams({
+    fields: 'user(permissionId,emailAddress,displayName)',
+  });
+  const res = await driveFetch(`${DRIVE_API_BASE}/about?${params.toString()}`, token);
+  const payload = (await res.json()) as {
+    user?: {
+      permissionId?: string;
+      emailAddress?: string;
+      displayName?: string;
+    };
+  };
+  const about: DriveAboutUser = {
+    permissionId:
+      typeof payload.user?.permissionId === 'string' && payload.user.permissionId.trim()
+        ? payload.user.permissionId.trim()
+        : null,
+    emailAddress:
+      typeof payload.user?.emailAddress === 'string' ? payload.user.emailAddress : null,
+    displayName: typeof payload.user?.displayName === 'string' ? payload.user.displayName : null,
+  };
+  cachedDriveAboutByToken.set(token, about);
+  return about;
+}
+
 export async function findOfficialBackupFiles(token: string): Promise<DriveFileSummary[]> {
   const query = `name = '${OFFICIAL_BACKUP_FILENAME}' and trashed = false`;
   const params = new URLSearchParams({
     q: query,
-    fields: 'files(id,name,modifiedTime,trashed,size)',
+    fields: `files(${DRIVE_FILE_FIELDS})`,
     orderBy: 'modifiedTime desc',
     spaces: 'drive',
     pageSize: '20',
@@ -209,7 +341,7 @@ export async function getDriveFileMetadata(
   fileId: string
 ): Promise<DriveFileSummary> {
   const params = new URLSearchParams({
-    fields: 'id,name,modifiedTime,trashed,size',
+    fields: DRIVE_FILE_FIELDS,
   });
   const res = await driveFetch(
     `${DRIVE_API_BASE}/files/${encodeURIComponent(fileId)}?${params.toString()}`,
@@ -221,6 +353,34 @@ export async function getDriveFileMetadata(
 export async function downloadDriveFileContent(token: string, fileId: string): Promise<string> {
   const res = await driveFetch(
     `${DRIVE_API_BASE}/files/${encodeURIComponent(fileId)}?alt=media`,
+    token
+  );
+  return res.text();
+}
+
+export async function listDriveFileRevisions(
+  token: string,
+  fileId: string
+): Promise<DriveRevisionSummary[]> {
+  const params = new URLSearchParams({
+    fields: 'revisions(id,modifiedTime,size,keepForever)',
+    pageSize: '100',
+  });
+  const res = await driveFetch(
+    `${DRIVE_API_BASE}/files/${encodeURIComponent(fileId)}/revisions?${params.toString()}`,
+    token
+  );
+  const payload = (await res.json()) as { revisions?: DriveRevisionSummary[] };
+  return Array.isArray(payload.revisions) ? payload.revisions : [];
+}
+
+export async function downloadDriveRevisionContent(
+  token: string,
+  fileId: string,
+  revisionId: string
+): Promise<string> {
+  const res = await driveFetch(
+    `${DRIVE_API_BASE}/files/${encodeURIComponent(fileId)}/revisions/${encodeURIComponent(revisionId)}?alt=media`,
     token
   );
   return res.text();
@@ -250,7 +410,7 @@ export async function createOfficialBackupFile(
   ].join('\r\n');
 
   const res = await driveFetch(
-    `${DRIVE_UPLOAD_BASE}/files?uploadType=multipart&fields=id,name,modifiedTime,trashed,size`,
+    `${DRIVE_UPLOAD_BASE}/files?uploadType=multipart&fields=${encodeURIComponent(DRIVE_FILE_FIELDS)}`,
     token,
     {
       method: 'POST',
@@ -273,7 +433,7 @@ export async function updateOfficialBackupFile(
   const canKeepAlive = Boolean(options?.keepalive) && payloadBytes < 60_000;
 
   const res = await driveFetch(
-    `${DRIVE_UPLOAD_BASE}/files/${encodeURIComponent(fileId)}?uploadType=media&fields=id,name,modifiedTime,trashed,size`,
+    `${DRIVE_UPLOAD_BASE}/files/${encodeURIComponent(fileId)}?uploadType=media&fields=${encodeURIComponent(DRIVE_FILE_FIELDS)}`,
     token,
     {
       method: 'PATCH',
@@ -286,6 +446,17 @@ export async function updateOfficialBackupFile(
   );
   return (await res.json()) as DriveFileSummary;
 }
+
+export const googleDriveTransport: DriveTransport = {
+  findOfficialBackupFiles,
+  getDriveFileMetadata,
+  downloadDriveFileContent,
+  createOfficialBackupFile,
+  updateOfficialBackupFile,
+  getDriveAboutUser,
+  listDriveFileRevisions,
+  downloadDriveRevisionContent,
+};
 
 // Carregamento sob demanda do Google Picker API (sem developer key)
 interface GooglePickerDoc {

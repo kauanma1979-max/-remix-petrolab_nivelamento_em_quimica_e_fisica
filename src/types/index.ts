@@ -361,22 +361,73 @@ export interface DriveBackupEnvelope {
   updatedAt: string;
   installationId: string;
   sha256: string;
+  parentSha256?: string | null;
+  baseHeadRevisionId?: string | null;
   data: StudentProgressState & Record<string, unknown>;
   [key: string]: unknown;
+}
+
+export interface GoogleSessionIdentity {
+  firebaseUid: string;
+  googleAccountId: string | null;
+  drivePermissionId: string | null;
+  email: string | null;
+  displayName: string | null;
+  projectId: string;
 }
 
 export interface DriveSyncMetadata {
   installationId: string;
   fileId: string | null;
   fileName: string;
+  boundAccountUid: string | null;
+  boundGoogleAccountId: string | null;
+  boundDrivePermissionId: string | null;
+  boundAccountEmail: string | null;
+  boundProjectId: string | null;
   lastSyncedHash: string | null;
   lastSyncedRevision: number;
   lastSyncedAt: string | null;
+  lastSyncedHeadRevisionId: string | null;
+  lastSyncedServerVersion: string | null;
+  lastConfirmedAt: string | null;
   lastRemoteRevision: number | null;
   lastRemoteHash: string | null;
   lastRemoteUpdatedAt: string | null;
+  lastRemoteHeadRevisionId: string | null;
+  lastRemoteServerVersion: string | null;
   autoSyncEnabled: boolean;
   lastError: string | null;
+}
+
+export type SyncOutboxStatus =
+  | 'pending'
+  | 'in_flight'
+  | 'awaiting_confirmation'
+  | 'conflict'
+  | 'blocked_account_mismatch'
+  | 'failed';
+
+export interface SyncOutboxItem {
+  id: string;
+  accountUid: string | null;
+  googleAccountId: string | null;
+  drivePermissionId: string | null;
+  deviceId: string;
+  tabId: string;
+  changeId: string;
+  baseHash: string | null;
+  baseRevision: number;
+  baseHeadRevisionId: string | null;
+  localHash: string;
+  localVersion: number;
+  stateSnapshot: StudentProgressState;
+  unknownFieldsSnapshot: UnknownEnvelopeFields;
+  createdAt: string;
+  updatedAt: string;
+  attempts: number;
+  status: SyncOutboxStatus;
+  failureReason: string | null;
 }
 
 export interface LocalSnapshotRecord {
@@ -403,6 +454,8 @@ export type DriveSyncSituation =
   | 'verificando'
   | 'offline'
   | 'conflito'
+  | 'bloqueado_conta'
+  | 'bloqueado_concorrencia'
   | 'nao_vinculado'
   | 'desconectado';
 
@@ -414,9 +467,13 @@ export interface SyncConflictContext {
   remoteHash: string | null;
   remoteRevision: number | null;
   remoteUpdatedAt: string | null;
+  remoteHeadRevisionId?: string | null;
+  remoteServerVersion?: string | null;
   remoteState: StudentProgressState | null;
   remoteUnknownFields?: UnknownEnvelopeFields;
   lastSyncedHash: string | null;
   lastSyncedRevision: number;
+  intermediateRevisionRecovered?: boolean;
+  unrecoverableIntermediateRevision?: boolean;
+  conflictReason?: string;
 }
-

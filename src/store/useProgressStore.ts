@@ -12,6 +12,7 @@ import {
   StudentProfile,
   StudentProgressState,
   SubtopicStats,
+  SyncOutboxItem,
   UnknownEnvelopeFields,
   VideoStudyStatus,
 } from '../types';
@@ -23,11 +24,22 @@ import {
   parseAndValidateBackupEnvelope,
 } from '../utils/driveSync';
 import {
+  clearOutboxItemsByIdsInDB,
+  commitLocalStateTransaction,
+  listOutboxItemsFromDB,
+  listSnapshotsFromIndexedDB,
+  loadFromIndexedDB,
+  openPetroLabDB,
+  saveSnapshotStrictToIndexedDB,
+  SnapshotPersistenceError,
+} from '../utils/indexedDbStorage';
+import {
   createDefaultState,
   normalizeLoadedState,
   stageKeyForDiscipline,
   trackForDiscipline,
 } from '../utils/progressState';
+import { createTabId, createTabSyncBus } from '../utils/tabCoordinator';
 
 export { createDefaultState, normalizeLoadedState };
 
@@ -35,14 +47,6 @@ const LEGACY_STORAGE_KEY = 'petrolab_nivelamento_v1';
 const LEGACY_TYPO_STORAGE_KEY = 'petralab_nivelamento_v1';
 const SYNC_META_STORAGE_KEY = 'petrolab_sync_meta_v1';
 const STORAGE_POINTER_KEY = 'petrolab_storage_meta_v1';
-
-const IDB_NAME = 'petrolab_db';
-const IDB_VERSION = 2;
-const IDB_STORE = 'progress_backup';
-const IDB_SNAPSHOTS_STORE = 'local_snapshots';
-const IDB_KEY = 'state_v1';
-const IDB_UNKNOWN_KEY = 'unknown_fields_v1';
-const MAX_LOCAL_SNAPSHOTS = 10;
 
 function generateInstallationId(): string {
   if (typeof globalThis.crypto?.randomUUID === 'function') {
@@ -56,15 +60,29 @@ function createDefaultSyncMetadata(installationId?: string): DriveSyncMetadata {
     installationId: installationId || generateInstallationId(),
     fileId: null,
     fileName: OFFICIAL_BACKUP_FILENAME,
+    boundAccountUid: null,
+    boundGoogleAccountId: null,
+    boundDrivePermissionId: null,
+    boundAccountEmail: null,
+    boundProjectId: null,
     lastSyncedHash: null,
     lastSyncedRevision: 0,
     lastSyncedAt: null,
+    lastSyncedHeadRevisionId: null,
+    lastSyncedServerVersion: null,
+    lastConfirmedAt: null,
     lastRemoteRevision: null,
     lastRemoteHash: null,
     lastRemoteUpdatedAt: null,
+    lastRemoteHeadRevisionId: null,
+    lastRemoteServerVersion: null,
     autoSyncEnabled: true,
     lastError: null,
   };
+}
+
+function readNullableString(val: unknown): string | null {
+  return typeof val === 'string' && val.trim() ? val : null;
 }
 
 function loadSyncMetadataFromStorage(): { meta: DriveSyncMetadata; warning: string | null } {
@@ -91,29 +109,36 @@ function loadSyncMetadataFromStorage(): { meta: DriveSyncMetadata; warning: stri
     return {
       meta: {
         ...defaults,
-        fileId: typeof parsed.fileId === 'string' && parsed.fileId.trim() ? parsed.fileId : null,
+        fileId: readNullableString(parsed.fileId),
         fileName:
           typeof parsed.fileName === 'string' && parsed.fileName.trim()
             ? parsed.fileName
             : OFFICIAL_BACKUP_FILENAME,
-        lastSyncedHash:
-          typeof parsed.lastSyncedHash === 'string' ? parsed.lastSyncedHash : null,
+        boundAccountUid: readNullableString(parsed.boundAccountUid),
+        boundGoogleAccountId: readNullableString(parsed.boundGoogleAccountId),
+        boundDrivePermissionId: readNullableString(parsed.boundDrivePermissionId),
+        boundAccountEmail: readNullableString(parsed.boundAccountEmail),
+        boundProjectId: readNullableString(parsed.boundProjectId),
+        lastSyncedHash: readNullableString(parsed.lastSyncedHash),
         lastSyncedRevision:
           typeof parsed.lastSyncedRevision === 'number' && Number.isFinite(parsed.lastSyncedRevision)
             ? parsed.lastSyncedRevision
             : 0,
-        lastSyncedAt: typeof parsed.lastSyncedAt === 'string' ? parsed.lastSyncedAt : null,
+        lastSyncedAt: readNullableString(parsed.lastSyncedAt),
+        lastSyncedHeadRevisionId: readNullableString(parsed.lastSyncedHeadRevisionId),
+        lastSyncedServerVersion: readNullableString(parsed.lastSyncedServerVersion),
+        lastConfirmedAt: readNullableString(parsed.lastConfirmedAt),
         lastRemoteRevision:
           typeof parsed.lastRemoteRevision === 'number' && Number.isFinite(parsed.lastRemoteRevision)
             ? parsed.lastRemoteRevision
             : null,
-        lastRemoteHash:
-          typeof parsed.lastRemoteHash === 'string' ? parsed.lastRemoteHash : null,
-        lastRemoteUpdatedAt:
-          typeof parsed.lastRemoteUpdatedAt === 'string' ? parsed.lastRemoteUpdatedAt : null,
+        lastRemoteHash: readNullableString(parsed.lastRemoteHash),
+        lastRemoteUpdatedAt: readNullableString(parsed.lastRemoteUpdatedAt),
+        lastRemoteHeadRevisionId: readNullableString(parsed.lastRemoteHeadRevisionId),
+        lastRemoteServerVersion: readNullableString(parsed.lastRemoteServerVersion),
         autoSyncEnabled:
           typeof parsed.autoSyncEnabled === 'boolean' ? parsed.autoSyncEnabled : true,
-        lastError: typeof parsed.lastError === 'string' ? parsed.lastError : null,
+        lastError: readNullableString(parsed.lastError),
       },
       warning: null,
     };
@@ -129,12 +154,22 @@ function saveCompactMetadataToLocalStorage(meta: DriveSyncMetadata): { ok: boole
       installationId: meta.installationId,
       fileId: meta.fileId,
       fileName: meta.fileName || OFFICIAL_BACKUP_FILENAME,
+      boundAccountUid: meta.boundAccountUid,
+      boundGoogleAccountId: meta.boundGoogleAccountId,
+      boundDrivePermissionId: meta.boundDrivePermissionId,
+      boundAccountEmail: meta.boundAccountEmail,
+      boundProjectId: meta.boundProjectId,
       lastSyncedHash: meta.lastSyncedHash,
       lastSyncedRevision: meta.lastSyncedRevision,
       lastSyncedAt: meta.lastSyncedAt,
+      lastSyncedHeadRevisionId: meta.lastSyncedHeadRevisionId,
+      lastSyncedServerVersion: meta.lastSyncedServerVersion,
+      lastConfirmedAt: meta.lastConfirmedAt,
       lastRemoteRevision: meta.lastRemoteRevision,
       lastRemoteHash: meta.lastRemoteHash,
       lastRemoteUpdatedAt: meta.lastRemoteUpdatedAt,
+      lastRemoteHeadRevisionId: meta.lastRemoteHeadRevisionId,
+      lastRemoteServerVersion: meta.lastRemoteServerVersion,
       autoSyncEnabled: meta.autoSyncEnabled,
       lastError: meta.lastError,
     };
@@ -154,9 +189,9 @@ function writeStoragePointer(): { ok: boolean; quotaError: boolean } {
       STORAGE_POINTER_KEY,
       JSON.stringify({
         engine: 'indexeddb',
-        db: IDB_NAME,
-        store: IDB_STORE,
-        version: IDB_VERSION,
+        db: 'petrolab_db',
+        store: 'progress_backup',
+        version: 3,
         updatedAt: new Date().toISOString(),
       })
     );
@@ -200,154 +235,6 @@ function readLegacyLocalStorage(): {
   }
 }
 
-function openPetroLabDB(): Promise<IDBDatabase | null> {
-  if (typeof indexedDB === 'undefined') return Promise.resolve(null);
-  return new Promise((resolve) => {
-    try {
-      const req = indexedDB.open(IDB_NAME, IDB_VERSION);
-      req.onupgradeneeded = () => {
-        const db = req.result;
-        if (!db.objectStoreNames.contains(IDB_STORE)) {
-          db.createObjectStore(IDB_STORE);
-        }
-        if (!db.objectStoreNames.contains(IDB_SNAPSHOTS_STORE)) {
-          db.createObjectStore(IDB_SNAPSHOTS_STORE, { keyPath: 'id' });
-        }
-      };
-      req.onsuccess = () => resolve(req.result);
-      req.onerror = () => resolve(null);
-    } catch {
-      resolve(null);
-    }
-  });
-}
-
-async function saveToIndexedDB(
-  state: StudentProgressState,
-  unknownFields?: UnknownEnvelopeFields | null
-): Promise<boolean> {
-  const db = await openPetroLabDB();
-  if (!db) return false;
-  return new Promise((resolve) => {
-    try {
-      const tx = db.transaction(IDB_STORE, 'readwrite');
-      const store = tx.objectStore(IDB_STORE);
-      store.put(state, IDB_KEY);
-      if (unknownFields) {
-        store.put(unknownFields, IDB_UNKNOWN_KEY);
-      }
-      tx.oncomplete = () => {
-        db.close();
-        resolve(true);
-      };
-      tx.onerror = () => {
-        db.close();
-        resolve(false);
-      };
-    } catch {
-      db.close();
-      resolve(false);
-    }
-  });
-}
-
-async function loadFromIndexedDB(): Promise<{
-  state: StudentProgressState | null;
-  unknownFields: UnknownEnvelopeFields | null;
-}> {
-  const db = await openPetroLabDB();
-  if (!db) return { state: null, unknownFields: null };
-  return new Promise((resolve) => {
-    try {
-      const tx = db.transaction(IDB_STORE, 'readonly');
-      const store = tx.objectStore(IDB_STORE);
-      const stateReq = store.get(IDB_KEY);
-      const unknownReq = store.get(IDB_UNKNOWN_KEY);
-      let resolvedState: StudentProgressState | null = null;
-      let resolvedUnknown: UnknownEnvelopeFields | null = null;
-
-      stateReq.onsuccess = () => {
-        resolvedState = stateReq.result ? normalizeLoadedState(stateReq.result) : null;
-      };
-      unknownReq.onsuccess = () => {
-        const val = unknownReq.result as UnknownEnvelopeFields | undefined;
-        if (val && typeof val === 'object') {
-          resolvedUnknown = {
-            topLevel: val.topLevel ?? {},
-            data: val.data ?? {},
-          };
-        }
-      };
-      tx.oncomplete = () => {
-        db.close();
-        resolve({ state: resolvedState, unknownFields: resolvedUnknown });
-      };
-      tx.onerror = () => {
-        db.close();
-        resolve({ state: null, unknownFields: null });
-      };
-    } catch {
-      db.close();
-      resolve({ state: null, unknownFields: null });
-    }
-  });
-}
-
-async function saveSnapshotToIndexedDB(record: LocalSnapshotRecord): Promise<boolean> {
-  const db = await openPetroLabDB();
-  if (!db) return false;
-  return new Promise((resolve) => {
-    try {
-      const tx = db.transaction(IDB_SNAPSHOTS_STORE, 'readwrite');
-      const store = tx.objectStore(IDB_SNAPSHOTS_STORE);
-      store.put(record);
-      const allReq = store.getAll();
-      allReq.onsuccess = () => {
-        const list = (allReq.result as LocalSnapshotRecord[] | undefined) ?? [];
-        if (list.length > MAX_LOCAL_SNAPSHOTS) {
-          const sorted = [...list].sort((a, b) => b.createdAt.localeCompare(a.createdAt));
-          sorted.slice(MAX_LOCAL_SNAPSHOTS).forEach((oldItem) => {
-            store.delete(oldItem.id);
-          });
-        }
-      };
-      tx.oncomplete = () => {
-        db.close();
-        resolve(true);
-      };
-      tx.onerror = () => {
-        db.close();
-        resolve(false);
-      };
-    } catch {
-      db.close();
-      resolve(false);
-    }
-  });
-}
-
-async function listSnapshotsFromIndexedDB(): Promise<LocalSnapshotRecord[]> {
-  const db = await openPetroLabDB();
-  if (!db) return [];
-  return new Promise((resolve) => {
-    try {
-      const tx = db.transaction(IDB_SNAPSHOTS_STORE, 'readonly');
-      const req = tx.objectStore(IDB_SNAPSHOTS_STORE).getAll();
-      req.onsuccess = () => {
-        const list = ((req.result as LocalSnapshotRecord[] | undefined) ?? []).sort((a, b) =>
-          b.createdAt.localeCompare(a.createdAt)
-        );
-        resolve(list);
-      };
-      req.onerror = () => resolve([]);
-      tx.oncomplete = () => db.close();
-    } catch {
-      db.close();
-      resolve([]);
-    }
-  });
-}
-
 function computeStatus(stats: SubtopicStats): MasteryStatus {
   if (stats.answeredCount === 0) {
     return stats.generatedCount > 0 ? 'em_aprendizado' : 'nao_iniciado';
@@ -381,6 +268,7 @@ export const aiTutorBridge: AITutorBridge = {
 };
 
 export function useProgressStore() {
+  const [tabId] = useState<string>(() => createTabId());
   const [initialLegacy] = useState(() => readLegacyLocalStorage());
   const [initialMeta] = useState(() => loadSyncMetadataFromStorage());
 
@@ -391,20 +279,85 @@ export function useProgressStore() {
     data: {},
   });
   const [localHash, setLocalHash] = useState<string>('');
+  const [localVersion, setLocalVersion] = useState<number>(0);
+  const [localPersistenceConfirmed, setLocalPersistenceConfirmed] = useState<boolean>(false);
+  const [outboxItems, setOutboxItems] = useState<SyncOutboxItem[]>([]);
   const [snapshots, setSnapshots] = useState<LocalSnapshotRecord[]>([]);
-  const [isHydrated, setIsHydrated] = useState<boolean>(initialLegacy.hasLegacy);
+  const [isHydrated, setIsHydrated] = useState<boolean>(false);
   const [storageWarning, setStorageWarning] = useState<string | null>(
     initialLegacy.warning || initialMeta.warning
   );
 
-  const hydratedRef = useRef<boolean>(initialLegacy.hasLegacy);
+  const hydratedRef = useRef<boolean>(false);
   const stateRef = useRef<StudentProgressState>(state);
   const unknownFieldsRef = useRef<UnknownEnvelopeFields>(unknownFields);
   const syncMetaRef = useRef<DriveSyncMetadata>(syncMetadata);
+  const localVersionRef = useRef<number>(localVersion);
+  const commitModeRef = useRef<'hydrate' | 'mutation' | 'sync_apply' | 'external_reload'>('hydrate');
+  const tabBusRef = useRef<ReturnType<typeof createTabSyncBus> | null>(null);
 
   stateRef.current = state;
   unknownFieldsRef.current = unknownFields;
   syncMetaRef.current = syncMetadata;
+  localVersionRef.current = localVersion;
+
+  const refreshOutboxFromDB = useCallback(async () => {
+    const items = await listOutboxItemsFromDB();
+    setOutboxItems(items);
+    return items;
+  }, []);
+
+  const reloadStateFromIndexedDB = useCallback(async () => {
+    const [{ state: idbState, unknownFields: idbUnknown, versionMeta }, items] = await Promise.all([
+      loadFromIndexedDB(),
+      listOutboxItemsFromDB(),
+    ]);
+    if (idbState) {
+      commitModeRef.current = 'external_reload';
+      setState(idbState);
+    }
+    if (idbUnknown) {
+      setUnknownFields(idbUnknown);
+    }
+    if (versionMeta) {
+      localVersionRef.current = versionMeta.version;
+      setLocalVersion(versionMeta.version);
+    }
+    setOutboxItems(items);
+  }, []);
+
+  // Canal de coordenação entre abas (BroadcastChannel + fallback storage)
+  useEffect(() => {
+    const bus = createTabSyncBus(tabId, (msg) => {
+      if (msg.type === 'STATE_PERSISTED' && msg.localVersion > localVersionRef.current) {
+        void reloadStateFromIndexedDB();
+      } else if (msg.type === 'OUTBOX_UPDATED') {
+        void refreshOutboxFromDB();
+      } else if (msg.type === 'SYNC_COMPLETED') {
+        const loaded = loadSyncMetadataFromStorage();
+        syncMetaRef.current = loaded.meta;
+        setSyncMetadata(loaded.meta);
+        void refreshOutboxFromDB();
+      }
+    });
+    tabBusRef.current = bus;
+    return () => {
+      bus.close();
+      tabBusRef.current = null;
+    };
+  }, [refreshOutboxFromDB, reloadStateFromIndexedDB, tabId]);
+
+  const broadcastSyncCompleted = useCallback(
+    (hash: string, revision: number) => {
+      tabBusRef.current?.post({
+        type: 'SYNC_COMPLETED',
+        sourceTabId: tabId,
+        hash,
+        revision,
+      });
+    },
+    [tabId]
+  );
 
   // Hidratação segura do IndexedDB e migração limpa do localStorage legado
   useEffect(() => {
@@ -412,9 +365,38 @@ export function useProgressStore() {
 
     async function hydrateStorage() {
       if (initialLegacy.hasLegacy) {
-        const savedOk = await saveToIndexedDB(initialLegacy.state, { topLevel: {}, data: {} });
-        if (savedOk) {
-          // Remove somente as chaves legadas gigantes; nunca usa localStorage.clear()
+        let legacyHash = '';
+        try {
+          legacyHash = await computeProgressHash(initialLegacy.state, { topLevel: {}, data: {} });
+        } catch {
+          legacyHash = `legacy-${Date.now()}`;
+        }
+        const meta = syncMetaRef.current;
+        const commitRes = await commitLocalStateTransaction({
+          state: initialLegacy.state,
+          unknownFields: { topLevel: {}, data: {} },
+          localHash: legacyHash,
+          tabId,
+          expectedLocalVersion: 0,
+          outboxDraft: !isMeaningfullyEmptyProgress(initialLegacy.state)
+            ? {
+                accountUid: meta.boundAccountUid,
+                googleAccountId: meta.boundGoogleAccountId,
+                drivePermissionId: meta.boundDrivePermissionId,
+                deviceId: meta.installationId,
+                tabId,
+                changeId: `change-${legacyHash.slice(0, 16)}`,
+                baseHash: meta.lastSyncedHash,
+                baseRevision: meta.lastSyncedRevision,
+                baseHeadRevisionId: meta.lastSyncedHeadRevisionId,
+                localHash: legacyHash,
+                stateSnapshot: initialLegacy.state,
+                unknownFieldsSnapshot: { topLevel: {}, data: {} },
+              }
+            : null,
+        });
+
+        if (commitRes.ok) {
           try {
             localStorage.removeItem(LEGACY_STORAGE_KEY);
             localStorage.removeItem(LEGACY_TYPO_STORAGE_KEY);
@@ -427,23 +409,49 @@ export function useProgressStore() {
               'Armazenamento local (localStorage) sem espaço para metadados. Exporte seu backup JSON.'
             );
           }
+          if (mounted) {
+            localVersionRef.current = commitRes.localVersion;
+            setLocalVersion(commitRes.localVersion);
+            setLocalPersistenceConfirmed(true);
+            setOutboxItems(await listOutboxItemsFromDB());
+          }
         } else if (mounted) {
+          setLocalPersistenceConfirmed(false);
           setStorageWarning(
-            'IndexedDB indisponível neste modo do navegador; dados mantidos com segurança.'
+            'IndexedDB indisponível neste modo do navegador; sincronização automática suspensa para evitar perda de dados.'
           );
         }
+
         if (mounted) {
+          commitModeRef.current = 'hydrate';
           hydratedRef.current = true;
           setIsHydrated(true);
         }
       } else {
-        const { state: idbState, unknownFields: idbUnknown } = await loadFromIndexedDB();
+        const [{ state: idbState, unknownFields: idbUnknown, versionMeta }, items, dbProbe] =
+          await Promise.all([loadFromIndexedDB(), listOutboxItemsFromDB(), openPetroLabDB()]);
+
+        const idbAvailable = Boolean(dbProbe);
+        dbProbe?.close();
+
         if (mounted) {
           if (idbState) {
+            commitModeRef.current = 'hydrate';
             setState(idbState);
           }
           if (idbUnknown) {
             setUnknownFields(idbUnknown);
+          }
+          if (versionMeta) {
+            localVersionRef.current = versionMeta.version;
+            setLocalVersion(versionMeta.version);
+          }
+          setOutboxItems(items);
+          setLocalPersistenceConfirmed(idbAvailable);
+          if (!idbAvailable) {
+            setStorageWarning(
+              'IndexedDB indisponível neste ambiente. A sincronização automática foi suspensa por segurança.'
+            );
           }
           hydratedRef.current = true;
           setIsHydrated(true);
@@ -466,34 +474,114 @@ export function useProgressStore() {
     return () => {
       mounted = false;
     };
-  }, [initialLegacy]);
+  }, [initialLegacy, tabId]);
 
-  // Persiste estado completo exclusivamente no IndexedDB (sem duplicar JSON inteiro no localStorage)
+  // Persistência local atômica: estado + localVersion + sync_outbox numa única transação IDB
   useEffect(() => {
     if (!hydratedRef.current) return;
 
     let active = true;
-    void saveToIndexedDB(state, unknownFields).then((ok) => {
-      if (!ok && active && typeof indexedDB !== 'undefined') {
-        setStorageWarning((prev) =>
-          prev ??
-          'Não foi possível gravar o progresso no IndexedDB. Exporte um backup JSON ou sincronize com o Google Drive.'
-        );
-      }
-    });
+    const mode = commitModeRef.current;
+    commitModeRef.current = 'hydrate';
 
-    void computeProgressHash(state, unknownFields)
-      .then((hash) => {
+    async function persistAtomically() {
+      let hash = '';
+      try {
+        hash = await computeProgressHash(state, unknownFields);
         if (active) setLocalHash(hash);
-      })
-      .catch(() => {
-        // Fallback silencioso se Web Crypto falhar em contexto inseguro
+      } catch {
+        if (active) setLocalPersistenceConfirmed(false);
+        return;
+      }
+
+      if (mode === 'hydrate' || mode === 'external_reload') {
+        return;
+      }
+
+      const meta = syncMetaRef.current;
+      const shouldEnqueueOutbox =
+        mode === 'mutation' &&
+        (meta.lastSyncedHash !== null
+          ? hash !== meta.lastSyncedHash
+          : !isMeaningfullyEmptyProgress(state));
+
+      const result = await commitLocalStateTransaction({
+        state,
+        unknownFields,
+        localHash: hash,
+        tabId,
+        expectedLocalVersion: localVersionRef.current,
+        outboxDraft: shouldEnqueueOutbox
+          ? {
+              accountUid: meta.boundAccountUid,
+              googleAccountId: meta.boundGoogleAccountId,
+              drivePermissionId: meta.boundDrivePermissionId,
+              deviceId: meta.installationId,
+              tabId,
+              changeId: `change-${hash.slice(0, 16)}`,
+              baseHash: meta.lastSyncedHash,
+              baseRevision: meta.lastSyncedRevision,
+              baseHeadRevisionId: meta.lastSyncedHeadRevisionId,
+              localHash: hash,
+              stateSnapshot: state,
+              unknownFieldsSnapshot: unknownFields,
+            }
+          : null,
       });
+
+      if (!active) return;
+
+      if (result.ok) {
+        localVersionRef.current = result.localVersion;
+        setLocalVersion(result.localVersion);
+        setLocalPersistenceConfirmed(true);
+        const latestOutbox = await listOutboxItemsFromDB();
+        if (active) {
+          setOutboxItems(latestOutbox);
+        }
+        tabBusRef.current?.post({
+          type: 'STATE_PERSISTED',
+          sourceTabId: tabId,
+          localVersion: result.localVersion,
+          localHash: hash,
+        });
+      } else if (result.reason === 'CONCURRENT_TAB_WRITE') {
+        setLocalPersistenceConfirmed(true);
+        if (result.currentState) {
+          commitModeRef.current = 'external_reload';
+          setState(result.currentState);
+        }
+        if (result.currentUnknownFields) {
+          setUnknownFields(result.currentUnknownFields);
+        }
+        if (typeof result.currentVersion === 'number') {
+          localVersionRef.current = result.currentVersion;
+          setLocalVersion(result.currentVersion);
+        }
+        const latestOutbox = await listOutboxItemsFromDB();
+        if (active) {
+          setOutboxItems(latestOutbox);
+        }
+        setStorageWarning(
+          'Outra aba do PetroLab salvou alterações primeiro. O estado mais recente no IndexedDB foi recarregado sem sobrescrever dados.'
+        );
+      } else {
+        setLocalPersistenceConfirmed(false);
+        if (typeof indexedDB !== 'undefined') {
+          setStorageWarning((prev) =>
+            prev ??
+            'Não foi possível confirmar a gravação no IndexedDB. A sincronização automática foi suspensa até confirmação local.'
+          );
+        }
+      }
+    }
+
+    void persistAtomically();
 
     return () => {
       active = false;
     };
-  }, [state, unknownFields, isHydrated]);
+  }, [state, unknownFields, isHydrated, tabId]);
 
   // Persiste apenas metadados compactos de sincronização no localStorage
   useEffect(() => {
@@ -505,11 +593,26 @@ export function useProgressStore() {
     }
   }, [syncMetadata]);
 
+  // Sincroniza metadados caso outra aba atualize a revisão/hash do Google Drive
+  useEffect(() => {
+    const onStorage = (e: StorageEvent) => {
+      if (e.key !== SYNC_META_STORAGE_KEY || !e.newValue) return;
+      const loaded = loadSyncMetadataFromStorage();
+      syncMetaRef.current = loaded.meta;
+      setSyncMetadata(loaded.meta);
+    };
+    window.addEventListener('storage', onStorage);
+    return () => window.removeEventListener('storage', onStorage);
+  }, []);
+
   const updateSyncMetadata = useCallback(
     (updater: Partial<DriveSyncMetadata> | ((prev: DriveSyncMetadata) => DriveSyncMetadata)) => {
-      setSyncMetadata((prev) =>
-        typeof updater === 'function' ? updater(prev) : { ...prev, ...updater }
-      );
+      setSyncMetadata((prev) => {
+        const next = typeof updater === 'function' ? updater(prev) : { ...prev, ...updater };
+        syncMetaRef.current = next;
+        saveCompactMetadataToLocalStorage(next);
+        return next;
+      });
     },
     []
   );
@@ -532,69 +635,92 @@ export function useProgressStore() {
         hash,
         state: normalizeLoadedState(snapshotState),
       };
-      const ok = await saveSnapshotToIndexedDB(record);
-      if (ok) {
-        const updated = await listSnapshotsFromIndexedDB();
-        setSnapshots(updated);
-      }
+      await saveSnapshotStrictToIndexedDB(record);
+      const updated = await listSnapshotsFromIndexedDB();
+      setSnapshots(updated);
       return record;
     },
     [localHash]
   );
 
-  const setProfile = useCallback((profile: StudentProfile | null) => {
-    setState((prev) => ({ ...prev, profile }));
-  }, []);
-
-  const setExamFocus = useCallback((examFocus: ExamFocus) => {
-    setState((prev) => ({ ...prev, examFocus }));
-  }, []);
-
-  const addStudySeconds = useCallback((discipline: Discipline, seconds: number) => {
-    setState((prev) => ({
-      ...prev,
-      studySeconds: {
-        ...prev.studySeconds,
-        [discipline]: (prev.studySeconds[discipline] ?? 0) + seconds,
-      },
-    }));
-  }, []);
-
-  const registerGeneratedQuestions = useCallback((questionIds: string[], subtopicIds: string[]) => {
-    setState((prev) => {
-      const idSet = new Set(prev.generatedQuestionIds);
-      let changed = false;
-      questionIds.forEach((id) => {
-        if (!idSet.has(id)) {
-          idSet.add(id);
-          changed = true;
+  const applyMutation = useCallback(
+    (updater: (prev: StudentProgressState) => StudentProgressState) => {
+      setState((prev) => {
+        const next = updater(prev);
+        if (next !== prev) {
+          commitModeRef.current = 'mutation';
         }
+        return next;
       });
+    },
+    []
+  );
 
-      const nextSubtopics = { ...prev.subtopicStats };
-      subtopicIds.forEach((subId) => {
-        const cur = nextSubtopics[subId];
-        if (cur && cur.generatedCount === 0) {
-          nextSubtopics[subId] = {
-            ...cur,
-            generatedCount: cur.generatedCount + 1,
-          };
-          changed = true;
-        }
-      });
+  const setProfile = useCallback(
+    (profile: StudentProfile | null) => {
+      applyMutation((prev) => ({ ...prev, profile }));
+    },
+    [applyMutation]
+  );
 
-      if (!changed) return prev;
-      return {
+  const setExamFocus = useCallback(
+    (examFocus: ExamFocus) => {
+      applyMutation((prev) => ({ ...prev, examFocus }));
+    },
+    [applyMutation]
+  );
+
+  const addStudySeconds = useCallback(
+    (discipline: Discipline, seconds: number) => {
+      applyMutation((prev) => ({
         ...prev,
-        generatedQuestionIds: Array.from(idSet),
-        subtopicStats: nextSubtopics,
-      };
-    });
-  }, []);
+        studySeconds: {
+          ...prev.studySeconds,
+          [discipline]: (prev.studySeconds[discipline] ?? 0) + seconds,
+        },
+      }));
+    },
+    [applyMutation]
+  );
+
+  const registerGeneratedQuestions = useCallback(
+    (questionIds: string[], subtopicIds: string[]) => {
+      applyMutation((prev) => {
+        const idSet = new Set(prev.generatedQuestionIds);
+        let changed = false;
+        questionIds.forEach((id) => {
+          if (!idSet.has(id)) {
+            idSet.add(id);
+            changed = true;
+          }
+        });
+
+        const nextSubtopics = { ...prev.subtopicStats };
+        subtopicIds.forEach((subId) => {
+          const cur = nextSubtopics[subId];
+          if (cur && cur.generatedCount === 0) {
+            nextSubtopics[subId] = {
+              ...cur,
+              generatedCount: cur.generatedCount + 1,
+            };
+            changed = true;
+          }
+        });
+
+        if (!changed) return prev;
+        return {
+          ...prev,
+          generatedQuestionIds: Array.from(idSet),
+          subtopicStats: nextSubtopics,
+        };
+      });
+    },
+    [applyMutation]
+  );
 
   const markSubtopicStudied = useCallback(
     (discipline: Discipline, stageNumber: number, subtopicId: string) => {
-      setState((prev) => {
+      applyMutation((prev) => {
         const key = stageKeyForDiscipline(discipline);
         const stages = prev[key];
         const stage = stages[stageNumber];
@@ -629,7 +755,7 @@ export function useProgressStore() {
         };
       });
     },
-    []
+    [applyMutation]
   );
 
   const recordQuestionAttempt = useCallback(
@@ -641,7 +767,7 @@ export function useProgressStore() {
         timestamp: now,
       };
 
-      setState((prev) => {
+      applyMutation((prev) => {
         const nextSubtopics = { ...prev.subtopicStats };
         const existing = nextSubtopics[attempt.subtopicId];
         if (existing) {
@@ -690,12 +816,12 @@ export function useProgressStore() {
         };
       });
     },
-    []
+    [applyMutation]
   );
 
   const completeDiagnostic = useCallback(
     (discipline: Discipline, stageNumber: number, scorePercent: number) => {
-      setState((prev) => {
+      applyMutation((prev) => {
         const key = stageKeyForDiscipline(discipline);
         const stages = prev[key];
         const stage = stages[stageNumber];
@@ -715,13 +841,13 @@ export function useProgressStore() {
         };
       });
     },
-    []
+    [applyMutation]
   );
 
   const completeMathInitialDiagnostic = useCallback(
     (params: { scorePercent: number; recommendedModules: number[]; weakSkills: string[] }) => {
       const now = new Date().toISOString();
-      setState((prev) => {
+      applyMutation((prev) => {
         const nextMathStages = { ...prev.mathStages };
         params.recommendedModules.forEach((modNum) => {
           if (nextMathStages[modNum]) {
@@ -749,27 +875,30 @@ export function useProgressStore() {
         };
       });
     },
-    []
+    [applyMutation]
   );
 
-  const unlockStage = useCallback((discipline: Discipline, stageNumber: number) => {
-    setState((prev) => {
-      const key = stageKeyForDiscipline(discipline);
-      const stages = prev[key];
-      const stage = stages[stageNumber];
-      if (!stage || stage.unlocked) return prev;
-      return {
-        ...prev,
-        [key]: {
-          ...stages,
-          [stageNumber]: {
-            ...stage,
-            unlocked: true,
+  const unlockStage = useCallback(
+    (discipline: Discipline, stageNumber: number) => {
+      applyMutation((prev) => {
+        const key = stageKeyForDiscipline(discipline);
+        const stages = prev[key];
+        const stage = stages[stageNumber];
+        if (!stage || stage.unlocked) return prev;
+        return {
+          ...prev,
+          [key]: {
+            ...stages,
+            [stageNumber]: {
+              ...stage,
+              unlocked: true,
+            },
           },
-        },
-      };
-    });
-  }, []);
+        };
+      });
+    },
+    [applyMutation]
+  );
 
   const submitStageEvaluation = useCallback(
     (params: {
@@ -806,7 +935,7 @@ export function useProgressStore() {
         timestamp: now,
       };
 
-      setState((prev) => {
+      applyMutation((prev) => {
         const key = stageKeyForDiscipline(discipline);
         const stages = { ...prev[key] };
         const currentStage = stages[stageNumber];
@@ -870,79 +999,97 @@ export function useProgressStore() {
 
       return { passed, scorePercent };
     },
-    []
+    [applyMutation]
   );
 
-  const toggleVideoWatched = useCallback((videoId: string) => {
-    setState((prev) => {
-      const exists = prev.watchedVideoIds.includes(videoId);
-      return {
-        ...prev,
-        watchedVideoIds: exists
-          ? prev.watchedVideoIds.filter((id) => id !== videoId)
-          : [...prev.watchedVideoIds, videoId],
-      };
-    });
-  }, []);
-
-  const setVideoTopicStatus = useCallback((topicId: string, status: VideoStudyStatus) => {
-    setState((prev) => {
-      const current = prev.videoTopicStatuses ?? {};
-      if (status === 'nao_iniciado') {
-        if (!(topicId in current)) return prev;
-        const next = { ...current };
-        delete next[topicId];
+  const toggleVideoWatched = useCallback(
+    (videoId: string) => {
+      applyMutation((prev) => {
+        const exists = prev.watchedVideoIds.includes(videoId);
         return {
           ...prev,
-          videoTopicStatuses: next,
+          watchedVideoIds: exists
+            ? prev.watchedVideoIds.filter((id) => id !== videoId)
+            : [...prev.watchedVideoIds, videoId],
         };
-      }
-      if (current[topicId] === status) return prev;
-      return {
-        ...prev,
-        videoTopicStatuses: {
-          ...current,
-          [topicId]: status,
-        },
-      };
-    });
-  }, []);
+      });
+    },
+    [applyMutation]
+  );
 
-  const toggleFavoriteFormula = useCallback((formulaId: string) => {
-    setState((prev) => {
-      const exists = prev.favoriteFormulaIds.includes(formulaId);
-      return {
-        ...prev,
-        favoriteFormulaIds: exists
-          ? prev.favoriteFormulaIds.filter((id) => id !== formulaId)
-          : [...prev.favoriteFormulaIds, formulaId],
-      };
-    });
-  }, []);
+  const setVideoTopicStatus = useCallback(
+    (topicId: string, status: VideoStudyStatus) => {
+      applyMutation((prev) => {
+        const current = prev.videoTopicStatuses ?? {};
+        if (status === 'nao_iniciado') {
+          if (!(topicId in current)) return prev;
+          const next = { ...current };
+          delete next[topicId];
+          return {
+            ...prev,
+            videoTopicStatuses: next,
+          };
+        }
+        if (current[topicId] === status) return prev;
+        return {
+          ...prev,
+          videoTopicStatuses: {
+            ...current,
+            [topicId]: status,
+          },
+        };
+      });
+    },
+    [applyMutation]
+  );
 
-  const toggleBridgeCompleted = useCallback((lessonId: string) => {
-    setState((prev) => {
-      const list = prev.completedBridgeIds ?? [];
-      const exists = list.includes(lessonId);
-      return {
-        ...prev,
-        completedBridgeIds: exists ? list.filter((id) => id !== lessonId) : [...list, lessonId],
-      };
-    });
-  }, []);
+  const toggleFavoriteFormula = useCallback(
+    (formulaId: string) => {
+      applyMutation((prev) => {
+        const exists = prev.favoriteFormulaIds.includes(formulaId);
+        return {
+          ...prev,
+          favoriteFormulaIds: exists
+            ? prev.favoriteFormulaIds.filter((id) => id !== formulaId)
+            : [...prev.favoriteFormulaIds, formulaId],
+        };
+      });
+    },
+    [applyMutation]
+  );
 
-  const recordPeriodicLearning = useCallback((result: Omit<LearningModeResult, 'timestamp'>) => {
-    setState((prev) => ({
-      ...prev,
-      periodicLearningStats: [
-        ...prev.periodicLearningStats,
-        { ...result, timestamp: new Date().toISOString() },
-      ],
-    }));
-  }, []);
+  const toggleBridgeCompleted = useCallback(
+    (lessonId: string) => {
+      applyMutation((prev) => {
+        const list = prev.completedBridgeIds ?? [];
+        const exists = list.includes(lessonId);
+        return {
+          ...prev,
+          completedBridgeIds: exists ? list.filter((id) => id !== lessonId) : [...list, lessonId],
+        };
+      });
+    },
+    [applyMutation]
+  );
+
+  const recordPeriodicLearning = useCallback(
+    (result: Omit<LearningModeResult, 'timestamp'>) => {
+      applyMutation((prev) => ({
+        ...prev,
+        periodicLearningStats: [
+          ...prev.periodicLearningStats,
+          { ...result, timestamp: new Date().toISOString() },
+        ],
+      }));
+    },
+    [applyMutation]
+  );
 
   const buildBackupEnvelopeText = useCallback(
-    async (revisionOverride?: number): Promise<{ jsonText: string; sha256: string; revision: number }> => {
+    async (
+      revisionOverride?: number,
+      lineage?: { parentSha256?: string | null; baseHeadRevisionId?: string | null }
+    ): Promise<{ jsonText: string; sha256: string; revision: number }> => {
       const meta = syncMetaRef.current;
       const revision =
         typeof revisionOverride === 'number'
@@ -953,6 +1100,8 @@ export function useProgressStore() {
         installationId: meta.installationId,
         revision,
         unknownFields: unknownFieldsRef.current,
+        parentSha256: lineage?.parentSha256 ?? meta.lastSyncedHash,
+        baseHeadRevisionId: lineage?.baseHeadRevisionId ?? meta.lastSyncedHeadRevisionId,
       });
       return {
         jsonText: JSON.stringify(envelope, null, 2),
@@ -981,7 +1130,18 @@ export function useProgressStore() {
         return { ok: false, error: parsed.error };
       }
 
-      await saveLocalSnapshot('pre_import', stateRef.current);
+      try {
+        await saveLocalSnapshot('pre_import', stateRef.current);
+      } catch (err) {
+        return {
+          ok: false,
+          error:
+            err instanceof SnapshotPersistenceError
+              ? err.message
+              : 'Não foi possível salvar o snapshot local obrigatório antes da importação.',
+        };
+      }
+      commitModeRef.current = 'mutation';
       setUnknownFields(parsed.unknownFields);
       setState(parsed.state);
       return { ok: true };
@@ -994,41 +1154,77 @@ export function useProgressStore() {
       nextState: StudentProgressState;
       unknownFields?: UnknownEnvelopeFields;
       snapshotReason?: LocalSnapshotRecord['reason'];
+      enqueueOutbox?: boolean;
     }) => {
       if (params.snapshotReason) {
         await saveLocalSnapshot(params.snapshotReason, stateRef.current);
       }
+      commitModeRef.current = params.enqueueOutbox ? 'mutation' : 'sync_apply';
       if (params.unknownFields) {
         setUnknownFields(params.unknownFields);
       }
       setState(normalizeLoadedState(params.nextState));
+      if (!params.enqueueOutbox) {
+        const current = await listOutboxItemsFromDB();
+        if (current.length > 0) {
+          await clearOutboxItemsByIdsInDB(current.map((i) => i.id));
+          setOutboxItems(await listOutboxItemsFromDB());
+        }
+      }
     },
     [saveLocalSnapshot]
   );
 
-  const restoreSnapshot = useCallback((snapshot: StudentProgressState) => {
-    setState(normalizeLoadedState(snapshot));
-  }, []);
+  const restoreSnapshot = useCallback(
+    async (snapshot: StudentProgressState): Promise<{ ok: boolean; error?: string }> => {
+      try {
+        await saveLocalSnapshot('pre_restore', stateRef.current);
+      } catch (err) {
+        const msg =
+          err instanceof SnapshotPersistenceError
+            ? err.message
+            : 'Falha ao salvar snapshot de segurança antes de reverter.';
+        setStorageWarning(msg);
+        return { ok: false, error: msg };
+      }
+      commitModeRef.current = 'mutation';
+      setState(normalizeLoadedState(snapshot));
+      return { ok: true };
+    },
+    [saveLocalSnapshot]
+  );
 
   const resetProgressWithConfirm = useCallback(async () => {
     await saveLocalSnapshot('manual', stateRef.current);
     const fresh = createDefaultState();
+    commitModeRef.current = 'mutation';
     setUnknownFields({ topLevel: {}, data: {} });
     setState(fresh);
   }, [saveLocalSnapshot]);
 
+  const activeOutboxCount = useMemo(
+    () => outboxItems.length,
+    [outboxItems]
+  );
+
   const hasPendingChanges = useMemo(() => {
+    if (outboxItems.length > 0) return true;
     if (!localHash) return false;
     if (syncMetadata.lastSyncedHash) {
       return localHash !== syncMetadata.lastSyncedHash;
     }
     return !isMeaningfullyEmptyProgress(state);
-  }, [localHash, state, syncMetadata.lastSyncedHash]);
+  }, [localHash, outboxItems.length, state, syncMetadata.lastSyncedHash]);
 
   return {
+    tabId,
     state,
     isHydrated,
     localHash,
+    localVersion,
+    localPersistenceConfirmed,
+    outboxItems,
+    activeOutboxCount,
     hasPendingChanges,
     syncMetadata,
     unknownFields,
@@ -1036,6 +1232,9 @@ export function useProgressStore() {
     storageWarning,
     dismissStorageWarning,
     updateSyncMetadata,
+    refreshOutboxFromDB,
+    reloadStateFromIndexedDB,
+    broadcastSyncCompleted,
     saveLocalSnapshot,
     setProfile,
     setExamFocus,

@@ -1,13 +1,16 @@
 import {
   AttemptRecord,
   DriveBackupEnvelope,
+  DriveSyncMetadata,
   EvaluationRecord,
+  GoogleSessionIdentity,
   LearningModeResult,
   MasteryStatus,
   StageProgress,
   StudentProgressState,
   SubtopicStats,
   SyncComparisonStatus,
+  SyncOutboxItem,
   UnknownEnvelopeFields,
   VideoStudyStatus,
 } from '../types';
@@ -15,7 +18,8 @@ import { normalizeLoadedState } from './progressState';
 
 export const OFFICIAL_BACKUP_FILENAME = 'PETROLAB_NIVELAMENTO_BACKUP.json';
 export const BACKUP_SCHEMA_VERSION = 3;
-export const AUTOSAVE_INTERVAL_MS = 20 * 60 * 1000;
+export const AUTO_SYNC_DEBOUNCE_MS = 12 * 1000;
+export const AUTOSAVE_INTERVAL_MS = 3 * 60 * 1000;
 
 const KNOWN_ENVELOPE_KEYS = new Set([
   'app',
@@ -25,6 +29,8 @@ const KNOWN_ENVELOPE_KEYS = new Set([
   'exportedAt',
   'installationId',
   'sha256',
+  'parentSha256',
+  'baseHeadRevisionId',
   'data',
 ]);
 
@@ -170,8 +176,17 @@ export async function createBackupEnvelope(params: {
   revision: number;
   unknownFields?: UnknownEnvelopeFields | null;
   updatedAt?: string;
+  parentSha256?: string | null;
+  baseHeadRevisionId?: string | null;
 }): Promise<DriveBackupEnvelope> {
-  const { state, installationId, revision, unknownFields } = params;
+  const {
+    state,
+    installationId,
+    revision,
+    unknownFields,
+    parentSha256,
+    baseHeadRevisionId,
+  } = params;
   const updatedAt = params.updatedAt ?? new Date().toISOString();
   const dataPayload = buildEnvelopeDataPayload(state, unknownFields);
   const sha256 = await computeDataSha256(dataPayload);
@@ -185,6 +200,8 @@ export async function createBackupEnvelope(params: {
     updatedAt,
     installationId,
     sha256,
+    ...(parentSha256 ? { parentSha256 } : {}),
+    ...(baseHeadRevisionId ? { baseHeadRevisionId } : {}),
     data: dataPayload,
   };
 
@@ -201,6 +218,8 @@ export type ParseEnvelopeResult =
       updatedAt: string | null;
       installationId: string | null;
       schemaVersion: number;
+      parentSha256: string | null;
+      baseHeadRevisionId: string | null;
       unknownFields: UnknownEnvelopeFields;
     }
   | {
@@ -330,6 +349,9 @@ export async function parseAndValidateBackupEnvelope(
         : null;
 
   const installationId = typeof parsed.installationId === 'string' ? parsed.installationId : null;
+  const parentSha256 = typeof parsed.parentSha256 === 'string' ? parsed.parentSha256 : null;
+  const baseHeadRevisionId =
+    typeof parsed.baseHeadRevisionId === 'string' ? parsed.baseHeadRevisionId : null;
 
   return {
     ok: true,
@@ -340,6 +362,8 @@ export async function parseAndValidateBackupEnvelope(
     updatedAt,
     installationId,
     schemaVersion,
+    parentSha256,
+    baseHeadRevisionId,
     unknownFields,
   };
 }
@@ -381,6 +405,42 @@ export function isMeaningfullyEmptyProgress(state: StudentProgressState): boolea
   return true;
 }
 
+export function computeMeaningfulChangeKey(state: StudentProgressState): string {
+  const summarizeStages = (map: Record<number, StageProgress>) =>
+    Object.keys(map)
+      .sort((a, b) => Number(a) - Number(b))
+      .map((k) => {
+        const s = map[Number(k)];
+        return `${k}:${Number(s.diagnosticCompleted)}:${s.diagnosticScorePercent ?? ''}:${s.studiedSubtopics.length}:${s.masteredSubtopics.length}:${s.selfExplanation.trim().length}:${Number(s.evaluationCompleted)}:${s.bestEvaluationPercent ?? ''}:${Number(s.unlocked)}:${Number(s.completed)}`;
+      })
+      .join(',');
+
+  const videoTopics = Object.entries(state.videoTopicStatuses ?? {})
+    .sort(([a], [b]) => a.localeCompare(b))
+    .map(([k, v]) => `${k}=${v}`)
+    .join(',');
+
+  return [
+    state.profile ? `${state.profile.name}|${state.profile.targetExam}` : 'no-profile',
+    state.examFocus ?? 'ambas',
+    state.attempts.length,
+    state.attempts[state.attempts.length - 1]?.id ?? '',
+    state.evaluations.length,
+    state.evaluations[state.evaluations.length - 1]?.id ?? '',
+    state.generatedQuestionIds.length,
+    state.watchedVideoIds.length,
+    videoTopics,
+    state.favoriteFormulaIds.length,
+    (state.completedBridgeIds ?? []).length,
+    state.periodicLearningStats.length,
+    state.mathInitialDiagnostic?.completed ? state.mathInitialDiagnostic.completedAt ?? '1' : '0',
+    `${state.lastRecommended.discipline}:${state.lastRecommended.stageNumber}`,
+    summarizeStages(state.mathStages),
+    summarizeStages(state.chemistryStages),
+    summarizeStages(state.physicsStages),
+  ].join('||');
+}
+
 export function classifySyncState(params: {
   fileId: string | null;
   localHash: string;
@@ -390,6 +450,7 @@ export function classifySyncState(params: {
   remoteHash: string | null;
   remoteRevision: number | null;
   remoteIsEmpty?: boolean;
+  remoteParentSha256?: string | null;
 }): SyncComparisonStatus {
   const {
     fileId,
@@ -400,6 +461,7 @@ export function classifySyncState(params: {
     remoteHash,
     remoteRevision,
     remoteIsEmpty = false,
+    remoteParentSha256 = null,
   } = params;
 
   if (!fileId) return 'unlinked';
@@ -419,10 +481,110 @@ export function classifySyncState(params: {
     (remoteRevision !== null && remoteRevision !== lastSyncedRevision);
 
   if (localChanged && !remoteChanged) return 'local_ahead';
-  if (!localChanged && remoteChanged) return 'remote_ahead';
+  if (!localChanged && remoteChanged) {
+    // Se o remoto mudou com outra linhagem (parentSha256 != lastSyncedHash ou revisão não avançou),
+    // sinaliza conflito para evitar descartar gravação prévia deste dispositivo em corrida TOCTOU.
+    if (
+      (remoteParentSha256 && remoteParentSha256 !== lastSyncedHash) ||
+      (remoteRevision !== null && remoteRevision <= lastSyncedRevision)
+    ) {
+      return 'conflict';
+    }
+    return 'remote_ahead';
+  }
   if (localChanged && remoteChanged) return 'conflict';
 
   return 'conflict';
+}
+
+export type AccountBindingValidationResult =
+  | { allowed: true }
+  | {
+      allowed: false;
+      reason: 'NOT_BOUND' | 'UNPROVEN_IDENTITY' | 'ACCOUNT_MISMATCH' | 'PROJECT_MISMATCH';
+      message: string;
+    };
+
+export function validateAccountBinding(params: {
+  session: GoogleSessionIdentity | null;
+  metadata: DriveSyncMetadata;
+  outboxItem?: SyncOutboxItem | null;
+}): AccountBindingValidationResult {
+  const { session, metadata, outboxItem } = params;
+  if (!metadata.fileId) {
+    return {
+      allowed: false,
+      reason: 'NOT_BOUND',
+      message: 'Nenhum arquivo oficial vinculado ao Google Drive.',
+    };
+  }
+
+  if (
+    !session ||
+    !session.firebaseUid ||
+    !session.googleAccountId ||
+    !session.drivePermissionId ||
+    !session.projectId
+  ) {
+    return {
+      allowed: false,
+      reason: 'UNPROVEN_IDENTITY',
+      message:
+        'PATCH automático bloqueado: não foi possível comprovar a identidade Google (UID, Google ID e Drive permissionId). Reconecte sua conta Google.',
+    };
+  }
+
+  if (metadata.boundProjectId && metadata.boundProjectId !== session.projectId) {
+    return {
+      allowed: false,
+      reason: 'PROJECT_MISMATCH',
+      message:
+        'PATCH automático bloqueado: o projeto Firebase da sessão diverge do projeto vinculado ao backup oficial.',
+    };
+  }
+
+  if (
+    !metadata.boundAccountUid ||
+    !metadata.boundGoogleAccountId ||
+    !metadata.boundDrivePermissionId
+  ) {
+    return {
+      allowed: false,
+      reason: 'UNPROVEN_IDENTITY',
+      message:
+        'PATCH automático bloqueado: o vínculo do arquivo oficial ainda não possui identidade Google comprovada. Revalide ou revincule o arquivo manualmente.',
+    };
+  }
+
+  if (
+    metadata.boundAccountUid !== session.firebaseUid ||
+    metadata.boundGoogleAccountId !== session.googleAccountId ||
+    metadata.boundDrivePermissionId !== session.drivePermissionId
+  ) {
+    return {
+      allowed: false,
+      reason: 'ACCOUNT_MISMATCH',
+      message:
+        'PATCH automático bloqueado por segurança: a conta Google conectada difere da conta que vinculou o arquivo oficial.',
+    };
+  }
+
+  if (outboxItem) {
+    if (
+      (outboxItem.accountUid && outboxItem.accountUid !== session.firebaseUid) ||
+      (outboxItem.googleAccountId && outboxItem.googleAccountId !== session.googleAccountId) ||
+      (outboxItem.drivePermissionId && outboxItem.drivePermissionId !== session.drivePermissionId)
+    ) {
+      return {
+        allowed: false,
+        reason: 'ACCOUNT_MISMATCH',
+        message:
+          'PATCH automático bloqueado: item pendente na fila pertence a outra conta Google.',
+      };
+    }
+  }
+
+  return { allowed: true };
 }
 
 function maxNullable(a: number | null, b: number | null): number | null {

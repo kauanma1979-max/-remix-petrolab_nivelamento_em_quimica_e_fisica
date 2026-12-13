@@ -16,6 +16,7 @@ import {
   DriveSyncSituation,
   LocalSnapshotRecord,
   StudentProgressState,
+  SyncOutboxItem,
 } from '../types';
 import { OFFICIAL_BACKUP_FILENAME } from '../utils/driveSync';
 
@@ -24,6 +25,10 @@ interface DriveSyncPanelProps {
   syncSituation: DriveSyncSituation;
   localHash: string;
   hasPendingChanges: boolean;
+  localPersistenceConfirmed: boolean;
+  outboxItems: SyncOutboxItem[];
+  accountBlockedReason: string | null;
+  concurrencyBlockedReason: string | null;
   isConnected: boolean;
   needsReconnect: boolean;
   googleUserEmail: string | null;
@@ -42,7 +47,9 @@ interface DriveSyncPanelProps {
   onImportJSON: (
     json: string
   ) => Promise<{ ok: boolean; error?: string } | boolean> | { ok: boolean; error?: string } | boolean;
-  onRestoreLocalSnapshot: (snapshot: StudentProgressState) => void;
+  onRestoreLocalSnapshot: (
+    snapshot: StudentProgressState
+  ) => Promise<{ ok: boolean; error?: string } | void> | { ok: boolean; error?: string } | void;
   embedded?: boolean;
   onClose?: () => void;
 }
@@ -66,6 +73,10 @@ export function DriveSyncPanel({
   syncSituation,
   localHash,
   hasPendingChanges,
+  localPersistenceConfirmed,
+  outboxItems,
+  accountBlockedReason,
+  concurrencyBlockedReason,
   isConnected,
   needsReconnect,
   googleUserEmail,
@@ -143,11 +154,13 @@ export function DriveSyncPanel({
       : 'Desconectado';
 
   const situationMeta: Record<DriveSyncSituation, { label: string; tone: string }> = {
-    sincronizado: { label: 'Sincronizado', tone: 'text-[var(--color-success)]' },
+    sincronizado: { label: 'Sincronizado (confirmado via GET)', tone: 'text-[var(--color-success)]' },
     pendente: { label: 'Pendente de envio', tone: 'text-[var(--color-warning)]' },
     verificando: { label: 'Verificando / enviando…', tone: 'text-[var(--color-primary)]' },
-    offline: { label: 'Offline (salvo no IndexedDB)', tone: 'text-[var(--color-warning)]' },
+    offline: { label: 'Offline (fila salva no IndexedDB)', tone: 'text-[var(--color-warning)]' },
     conflito: { label: 'Conflito aguardando escolha', tone: 'text-[var(--color-error)]' },
+    bloqueado_conta: { label: 'Bloqueado (conta divergente / não verificada)', tone: 'text-[var(--color-error)]' },
+    bloqueado_concorrencia: { label: 'Suspenso (trava/persistência local)', tone: 'text-[var(--color-error)]' },
     nao_vinculado: { label: 'Arquivo não vinculado', tone: 'text-[var(--color-text-secondary)]' },
     desconectado: { label: 'Desconectado', tone: 'text-[var(--color-text-secondary)]' },
   };
@@ -172,11 +185,11 @@ export function DriveSyncPanel({
             <span>BACKUP E SINCRONIZAÇÃO GOOGLE DRIVE</span>
           </h3>
           <p className="mt-1 text-sm text-[var(--color-text-muted)]">
-            Mantenha o mesmo progresso em vários computadores usando um único arquivo oficial (
+            Sincronização automática segura entre dispositivos usando um único arquivo oficial (
             <span className="font-mono text-xs text-[var(--color-text-secondary)]">
               {OFFICIAL_BACKUP_FILENAME}
             </span>
-            ) no Google Drive.
+            ) com verificação SHA-256 e proteção contra sobrescrita.
           </p>
         </div>
 
@@ -189,7 +202,7 @@ export function DriveSyncPanel({
           >
             <RefreshCw className="h-3.5 w-3.5 text-[var(--color-primary)]" aria-hidden="true" />
             <span>
-              Autosave 20 min: {syncMetadata.autoSyncEnabled ? 'Ativo' : 'Pausado'}
+              Sincronização automática: {syncMetadata.autoSyncEnabled ? 'Ativa' : 'Pausada'}
             </span>
           </button>
 
@@ -246,35 +259,57 @@ export function DriveSyncPanel({
         </div>
 
         <div>
-          <dt className="text-[var(--color-text-muted)] font-medium">Última sincronização confirmada</dt>
+          <dt className="text-[var(--color-text-muted)] font-medium">Última confirmação pós-PATCH (GET)</dt>
           <dd className="mt-0.5 font-semibold text-[var(--color-text)] tabular-nums">
-            {formatDateTime(syncMetadata.lastSyncedAt)}
+            {formatDateTime(syncMetadata.lastConfirmedAt ?? syncMetadata.lastSyncedAt)}
             {syncMetadata.lastSyncedRevision > 0 ? ` · Rev. ${syncMetadata.lastSyncedRevision}` : ''}
+            {syncMetadata.lastSyncedServerVersion ? ` · v${syncMetadata.lastSyncedServerVersion}` : ''}
           </dd>
         </div>
 
         <div>
-          <dt className="text-[var(--color-text-muted)] font-medium">Alterações pendentes</dt>
+          <dt className="text-[var(--color-text-muted)] font-medium">Fila persistente (Outbox)</dt>
           <dd
             className={`mt-0.5 font-semibold ${
-              hasPendingChanges ? 'text-[var(--color-warning)]' : 'text-[var(--color-success)]'
+              hasPendingChanges || outboxItems.length > 0
+                ? 'text-[var(--color-warning)]'
+                : 'text-[var(--color-success)]'
             }`}
           >
-            {hasPendingChanges ? 'Sim (alterações locais pendentes)' : 'Não (sem pendências)'}
+            {outboxItems.length > 0
+              ? `${outboxItems.length} pendência(s) na fila IndexedDB`
+              : hasPendingChanges
+                ? 'Alteração local pendente'
+                : 'Fila vazia (sem pendências)'}
           </dd>
         </div>
 
         <div className="sm:col-span-2">
-          <dt className="text-[var(--color-text-muted)] font-medium">Próxima sincronização automática</dt>
+          <dt className="text-[var(--color-text-muted)] font-medium">
+            Próxima sincronização automática segura
+          </dt>
           <dd className="mt-0.5 font-mono font-semibold text-[var(--color-text)] tabular-nums">
             {autosaveCountdownLabel}
           </dd>
         </div>
       </dl>
 
+      {accountBlockedReason && (
+        <p className="rounded-lg border border-[var(--color-error-border)] bg-[var(--color-error-soft)] px-4 py-2.5 text-xs font-medium text-[var(--color-error-text)]">
+          {accountBlockedReason}
+        </p>
+      )}
+
+      {(concurrencyBlockedReason || !localPersistenceConfirmed) && (
+        <p className="rounded-lg border border-[var(--color-error-border)] bg-[var(--color-error-soft)] px-4 py-2.5 text-xs font-medium text-[var(--color-error-text)]">
+          {concurrencyBlockedReason ??
+            'Persistência local no IndexedDB não confirmada; a sincronização automática está suspensa.'}
+        </p>
+      )}
+
       {needsReconnect && !isConnected && syncMetadata.fileId && (
         <p className="rounded-lg border border-[var(--color-warning-border)] bg-[var(--color-warning-soft)] px-4 py-2.5 text-xs font-medium text-[var(--color-warning-text)]">
-          Sessão do Google Drive recarregada ou expirada. Clique em <strong>Conectar Google</strong> para verificar alterações remotas e retomar o salvamento automático (seus estudos locais estão preservados no IndexedDB).
+          Sessão do Google Drive recarregada ou expirada. Clique em <strong>Conectar Google</strong> para verificar alterações remotas e retomar o salvamento automático (seus estudos locais e fila pendente estão preservados no IndexedDB).
         </p>
       )}
 
@@ -423,12 +458,21 @@ export function DriveSyncPanel({
               </div>
               <button
                 type="button"
-                onClick={() => {
-                  onRestoreLocalSnapshot(snap.state);
-                  setLocalFeedback({
-                    ok: true,
-                    text: 'Snapshot local restaurado do IndexedDB.',
-                  });
+                onClick={async () => {
+                  const res = await onRestoreLocalSnapshot(snap.state);
+                  if (res && !res.ok) {
+                    setLocalFeedback({
+                      ok: false,
+                      text:
+                        res.error ||
+                        'Não foi possível salvar o snapshot obrigatório antes de reverter.',
+                    });
+                  } else {
+                    setLocalFeedback({
+                      ok: true,
+                      text: 'Snapshot local restaurado com preservação do estado anterior no IndexedDB.',
+                    });
+                  }
                 }}
                 className="btn-secondary !min-h-10 !px-3"
               >

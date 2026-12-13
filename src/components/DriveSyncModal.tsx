@@ -285,9 +285,27 @@ export function DriveSyncModal({
           <div className="space-y-4 text-sm text-[var(--color-text-secondary)]">
             <div className="flex items-start gap-2.5 rounded-xl border border-[var(--color-warning-border)] bg-[var(--color-warning-soft)] p-3.5 text-xs text-[var(--color-warning-text)]">
               <AlertTriangle className="h-4 w-4 mt-0.5 shrink-0" aria-hidden="true" />
-              <p>
-                Tanto este computador quanto o arquivo <span className="font-mono font-semibold">{modalState.context.fileName}</span> no Google Drive possuem alterações diferentes desde a última sincronização. Nenhum dado foi sobrescrito automaticamente.
-              </p>
+              <div className="space-y-1">
+                <p>
+                  {modalState.context.conflictReason
+                    ? modalState.context.conflictReason
+                    : (
+                      <>
+                        Tanto este computador quanto o arquivo <span className="font-mono font-semibold">{modalState.context.fileName}</span> no Google Drive possuem alterações diferentes desde a última sincronização. Nenhum dado foi sobrescrito automaticamente.
+                      </>
+                    )}
+                </p>
+                {modalState.context.unrecoverableIntermediateRevision && (
+                  <p className="font-semibold text-[var(--color-error)]">
+                    Atenção: uma revisão intermediária no Google Drive não pôde ser recuperada. O envio automático foi interrompido e suas alterações locais foram preservadas na fila.
+                  </p>
+                )}
+                {modalState.context.intermediateRevisionRecovered && (
+                  <p className="font-semibold text-[var(--color-primary)]">
+                    Uma revisão intermediária concorrente foi recuperada pelo histórico complementar do Google Drive para comparação segura.
+                  </p>
+                )}
+              </div>
             </div>
 
             {modalState.context.remoteState && (() => {
