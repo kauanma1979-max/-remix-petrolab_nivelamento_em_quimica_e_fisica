@@ -219,12 +219,18 @@ export async function createBackupEnvelope(params: {
   return envelope;
 }
 
+export type EnvelopeIntegrityClassification =
+  | 'verified_sha256'
+  | 'legacy_without_sha256';
+
 export type ParseEnvelopeResult =
   | {
       ok: true;
       state: StudentProgressState;
       sha256: string;
       hasIntegrityHash: boolean;
+      isLegacyEnvelope: boolean;
+      integrityClassification: EnvelopeIntegrityClassification;
       revision: number;
       updatedAt: string | null;
       installationId: string | null;
@@ -243,12 +249,25 @@ export type ParseEnvelopeResult =
 
 function hasValidPetroLabDomainKeys(candidate: Record<string, unknown>): boolean {
   return (
+    isPlainObject(candidate.mathStages) &&
     isPlainObject(candidate.chemistryStages) &&
     isPlainObject(candidate.physicsStages) &&
-    isPlainObject(candidate.subtopicStats)
+    isPlainObject(candidate.subtopicStats) &&
+    Array.isArray(candidate.attempts) &&
+    Array.isArray(candidate.evaluations)
   );
 }
 
+/**
+ * Estratégia de validação e migração de envelopes:
+ * 1) Envelopes v3+ (schemaVersion >= BACKUP_SCHEMA_VERSION) EXIGEM assinatura SHA-256 válida.
+ * 2) Envelopes legados (v1/v2 ou JSON bruto antigo sem sha256) são aceitos apenas para leitura/inspeção
+ *    quando possuem todas as chaves estruturais do domínio PetroLab, e são marcados explicitamente com
+ *    isLegacyEnvelope=true e hasIntegrityHash=false.
+ * 3) O hash recalculado localmente para envelopes legados NÃO é tratado como prova de integridade original;
+ *    qualquer gravação automática sobre conteúdo legado remoto é bloqueada até validação/migração explícita
+ *    para o formato v3 com SHA-256 verificado.
+ */
 export async function parseAndValidateBackupEnvelope(
   jsonText: string
 ): Promise<ParseEnvelopeResult> {
@@ -271,9 +290,6 @@ export async function parseAndValidateBackupEnvelope(
     };
   }
 
-  const isWrapped =
-    (parsed.app === 'PetroLab' || parsed.app === 'PetraLab') && isPlainObject(parsed.data);
-
   if (parsed.app !== undefined && parsed.app !== 'PetroLab' && parsed.app !== 'PetraLab') {
     return {
       ok: false,
@@ -282,21 +298,56 @@ export async function parseAndValidateBackupEnvelope(
     };
   }
 
+  const hasAppTag = parsed.app === 'PetroLab' || parsed.app === 'PetraLab';
+  if (hasAppTag && !isPlainObject(parsed.data)) {
+    return {
+      ok: false,
+      errorCode: 'INVALID_SCHEMA',
+      error: 'Estrutura inválida: envelope PetroLab sem objeto data válido.',
+    };
+  }
+
+  if (
+    parsed.schemaVersion !== undefined &&
+    (typeof parsed.schemaVersion !== 'number' ||
+      !Number.isInteger(parsed.schemaVersion) ||
+      parsed.schemaVersion < 1)
+  ) {
+    return {
+      ok: false,
+      errorCode: 'INVALID_SCHEMA',
+      error: 'Versão de schema desconhecida ou inválida no arquivo de backup.',
+    };
+  }
+
+  const isWrapped = hasAppTag && isPlainObject(parsed.data);
   const rawData = isWrapped ? (parsed.data as Record<string, unknown>) : parsed;
   if (!hasValidPetroLabDomainKeys(rawData)) {
     return {
       ok: false,
       errorCode: 'INVALID_SCHEMA',
-      error: 'Backup incompatível: campos obrigatórios do PetroLab não encontrados.',
+      error: 'Backup incompatível: estrutura desconhecida ou campos obrigatórios do PetroLab ausentes.',
     };
   }
+
+  const schemaVersion =
+    typeof parsed.schemaVersion === 'number' && Number.isInteger(parsed.schemaVersion)
+      ? parsed.schemaVersion
+      : 1;
 
   const sanitizedRawData = stripSecretsDeep(rawData);
 
   let hasIntegrityHash = false;
   let verifiedSha256 = '';
 
-  if (typeof parsed.sha256 === 'string') {
+  if ('sha256' in parsed && parsed.sha256 !== undefined) {
+    if (typeof parsed.sha256 !== 'string' || !parsed.sha256.trim()) {
+      return {
+        ok: false,
+        errorCode: 'HASH_MISMATCH',
+        error: 'Assinatura SHA-256 ausente ou em formato inválido no arquivo de backup.',
+      };
+    }
     const normalizedDeclared = parsed.sha256.trim().toLowerCase();
     if (!/^[a-f0-9]{64}$/.test(normalizedDeclared)) {
       return {
@@ -315,6 +366,21 @@ export async function parseAndValidateBackupEnvelope(
     }
     hasIntegrityHash = true;
     verifiedSha256 = computed;
+  } else if (schemaVersion >= BACKUP_SCHEMA_VERSION) {
+    return {
+      ok: false,
+      errorCode: 'HASH_MISMATCH',
+      error:
+        'Envelope atual (schemaVersion >= 3) sem assinatura SHA-256 obrigatória; arquivo rejeitado por segurança.',
+    };
+  }
+
+  if (!hasIntegrityHash && parsed.operation !== undefined && parsed.operation !== null) {
+    return {
+      ok: false,
+      errorCode: 'INVALID_SCHEMA',
+      error: 'Envelope legado sem SHA-256 não pode declarar operação intentional_reset.',
+    };
   }
 
   // Extract unknown top-level and nested data fields (preserving future fields without tokens)
@@ -341,17 +407,13 @@ export async function parseAndValidateBackupEnvelope(
   };
 
   if (!hasIntegrityHash) {
+    // Calculado localmente apenas para comparação estrutural — NÃO constitui prova de integridade original
     verifiedSha256 = await computeProgressHash(normalizedState, unknownFields);
   }
 
   const revision =
     typeof parsed.revision === 'number' && Number.isInteger(parsed.revision) && parsed.revision >= 0
       ? parsed.revision
-      : 1;
-
-  const schemaVersion =
-    typeof parsed.schemaVersion === 'number' && Number.isFinite(parsed.schemaVersion)
-      ? parsed.schemaVersion
       : 1;
 
   const updatedAt =
@@ -469,6 +531,8 @@ export async function parseAndValidateBackupEnvelope(
     state: normalizedState,
     sha256: verifiedSha256,
     hasIntegrityHash,
+    isLegacyEnvelope: !hasIntegrityHash,
+    integrityClassification: hasIntegrityHash ? 'verified_sha256' : 'legacy_without_sha256',
     revision,
     updatedAt,
     installationId,
@@ -658,13 +722,24 @@ export function validateAccountBinding(params: {
   session: GoogleSessionIdentity | null;
   metadata: DriveSyncMetadata;
   outboxItem?: SyncOutboxItem | null;
+  outboxItems?: SyncOutboxItem[];
+  expectedFileId?: string | null;
 }): AccountBindingValidationResult {
-  const { session, metadata, outboxItem } = params;
+  const { session, metadata, outboxItem, outboxItems, expectedFileId } = params;
   if (!metadata.fileId) {
     return {
       allowed: false,
       reason: 'NOT_BOUND',
       message: 'Nenhum arquivo oficial vinculado ao Google Drive.',
+    };
+  }
+
+  if (expectedFileId && metadata.fileId !== expectedFileId) {
+    return {
+      allowed: false,
+      reason: 'ACCOUNT_MISMATCH',
+      message:
+        'Operação bloqueada: o fileId do contexto diverge do arquivo oficial vinculado nos metadados locais.',
     };
   }
 
@@ -718,17 +793,30 @@ export function validateAccountBinding(params: {
     };
   }
 
-  if (outboxItem) {
-    if (
-      (outboxItem.accountUid && outboxItem.accountUid !== session.firebaseUid) ||
-      (outboxItem.googleAccountId && outboxItem.googleAccountId !== session.googleAccountId) ||
-      (outboxItem.drivePermissionId && outboxItem.drivePermissionId !== session.drivePermissionId)
-    ) {
+  const itemsToValidate: SyncOutboxItem[] = [
+    ...(outboxItem ? [outboxItem] : []),
+    ...(outboxItems ?? []),
+  ];
+
+  for (const item of itemsToValidate) {
+    const uidMismatch =
+      Boolean(item.accountUid) &&
+      (item.accountUid !== session.firebaseUid || item.accountUid !== metadata.boundAccountUid);
+    const googleMismatch =
+      Boolean(item.googleAccountId) &&
+      (item.googleAccountId !== session.googleAccountId ||
+        item.googleAccountId !== metadata.boundGoogleAccountId);
+    const permMismatch =
+      Boolean(item.drivePermissionId) &&
+      (item.drivePermissionId !== session.drivePermissionId ||
+        item.drivePermissionId !== metadata.boundDrivePermissionId);
+
+    if (uidMismatch || googleMismatch || permMismatch) {
       return {
         allowed: false,
         reason: 'ACCOUNT_MISMATCH',
         message:
-          'PATCH automático bloqueado: item pendente na fila pertence a outra conta Google.',
+          'Operação bloqueada: item pendente na outbox pertence a outra conta Google ou UID Firebase divergente.',
       };
     }
   }

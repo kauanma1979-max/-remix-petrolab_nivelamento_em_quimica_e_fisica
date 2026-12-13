@@ -13,7 +13,6 @@ import {
   resolveGoogleSessionIdentity,
 } from '../services/googleDriveClient';
 import {
-  DriveResetOperation,
   DriveResetRecord,
   DriveSyncMetadata,
   DriveSyncSituation,
@@ -39,18 +38,17 @@ import {
 } from '../utils/driveSync';
 import {
   clearOutboxItemsByIdsInDB,
-  hasSnapshotInIndexedDB,
   listOutboxItemsFromDB,
   SnapshotPersistenceError,
 } from '../utils/indexedDbStorage';
 import { useOnlineStatus } from '../utils/pwa';
 import {
-  executeConfirmedPatch,
+  executeConfirmedManualPush,
   executeSafeConflictResolution,
   executeSafeSyncCycle,
   inspectRemoteSnapshot,
 } from '../utils/syncEngine';
-import { canGuaranteeCrossTabMutex, runWithCrossTabLock } from '../utils/tabCoordinator';
+import { canGuaranteeCrossTabMutex } from '../utils/tabCoordinator';
 
 export type DriveModalState =
   | null
@@ -112,6 +110,7 @@ interface UseDriveSyncParams {
     unknownFields?: UnknownEnvelopeFields;
     snapshotReason?: LocalSnapshotRecord['reason'];
     enqueueOutbox?: boolean;
+    clearOutbox?: boolean;
   }) => Promise<void>;
   refreshOutboxFromDB: () => Promise<SyncOutboxItem[]>;
   reloadStateFromIndexedDB: () => Promise<void>;
@@ -222,11 +221,11 @@ export function useDriveSync({
       setAccountBlockedReason(null);
       return;
     }
-    const activeOutbox = outboxItems[outboxItems.length - 1] ?? null;
     const binding = validateAccountBinding({
       session: sessionIdentity,
       metadata: syncMetadata,
-      outboxItem: activeOutbox,
+      outboxItems,
+      expectedFileId: syncMetadata.fileId,
     });
     if (!binding.allowed && binding.reason !== 'NOT_BOUND') {
       setAccountBlockedReason(binding.message);
@@ -377,10 +376,13 @@ export function useDriveSync({
 
       if (result.status === 'pushed_confirmed') {
         broadcastSyncCompleted(result.confirmedSha256, result.confirmedRevision);
+        const hasMoreQueued = (result.remainingOutboxCount ?? 0) > 0;
         setStatusFeedback({
           ok: true,
           text: result.isIntentionalReset
-            ? 'Reset intencional enviado e confirmado por GET posterior ao PATCH no Google Drive.'
+            ? hasMoreQueued
+              ? 'Reset intencional confirmado por GET posterior ao PATCH; novas alterações pós-reset permanecem na fila para o próximo ciclo.'
+              : 'Reset intencional enviado e confirmado por GET posterior ao PATCH no Google Drive.'
             : 'Sincronização automática concluída e confirmada por GET posterior ao PATCH.',
         });
         return result;
@@ -717,10 +719,12 @@ export function useDriveSync({
 
       const currentMeta = syncMetaRef.current;
       if (currentMeta.fileId) {
+        const currentOutbox = await listOutboxItemsFromDB();
         const binding = validateAccountBinding({
           session: identity,
           metadata: currentMeta,
-          outboxItem: outboxItems[outboxItems.length - 1] ?? null,
+          outboxItems: currentOutbox,
+          expectedFileId: currentMeta.fileId,
         });
         if (!binding.allowed && binding.reason === 'ACCOUNT_MISMATCH') {
           setAccountBlockedReason(binding.message);
@@ -943,7 +947,7 @@ export function useDriveSync({
             fileId: nextMeta.fileId!,
             fileName: nextMeta.fileName,
             nextRevision,
-            isIntentionalReset: Boolean(pendingReset && localEmpty),
+            isIntentionalReset: Boolean(pendingReset),
           });
         } else if (comparison === 'remote_ahead' || (localEmpty && !remoteEmpty)) {
           setModalState({
@@ -1162,235 +1166,81 @@ export function useDriveSync({
       return;
     }
 
-    const binding = validateAccountBinding({
-      session: sessionIdentityRef.current,
-      metadata: syncMetaRef.current,
-    });
-    if (!binding.allowed) {
-      setModalState(null);
-      setAccountBlockedReason(binding.message);
-      setStatusFeedback({ ok: false, text: binding.message });
-      return;
-    }
-
     setModalState(null);
     syncLockRef.current = true;
     setIsBusy(true);
     setBusyLabel('Revalidando estado remoto, enviando PATCH e confirmando via GET...');
     try {
-      const lockOutcome = await runWithCrossTabLock({
-        lockName: 'petrolab_drive_sync_lock',
+      const outcome = await executeConfirmedManualPush({
+        transport: googleDriveTransport,
+        token,
         tabId,
-        ttlMs: 35_000,
-        waitTimeoutMs: 6_000,
-        task: async () => {
-          const currentHash =
-            localHashRef.current ||
-            (await computeProgressHash(stateRef.current, unknownRef.current));
-          const remote = await inspectRemoteSnapshot(googleDriveTransport, token, fileId);
-          const localEmpty = isMeaningfullyEmptyProgress(stateRef.current);
-          const remoteEmpty = isMeaningfullyEmptyProgress(remote.parsed.state);
-          const remoteResetRecord: DriveResetRecord | null = remote.parsed.operation
-            ? { ...remote.parsed.operation, revision: remote.parsed.revision }
-            : (remote.parsed.lastConfirmedReset ?? null);
-          const isRemoteResetAck = remoteResetRecord
-            ? isResetChangeIdAcknowledged(syncMetaRef.current, remoteResetRecord.changeId)
-            : true;
-
-          const status = classifySyncState({
-            fileId,
-            localHash: currentHash,
-            localIsEmpty: localEmpty,
-            lastSyncedHash: syncMetaRef.current.lastSyncedHash,
-            lastSyncedRevision: syncMetaRef.current.lastSyncedRevision,
-            remoteHash: remote.parsed.sha256,
-            remoteRevision: remote.parsed.revision,
-            remoteIsEmpty: remoteEmpty,
-            remoteParentSha256: remote.parsed.parentSha256,
-          });
-
-          const allOutbox = await listOutboxItemsFromDB();
-          const pendingReset =
-            allOutbox.find((item) => item.operationType === 'intentional_reset') ?? null;
-          const currentOutbox = pendingReset ?? allOutbox[allOutbox.length - 1] ?? null;
-          const isIntentionalReset = currentOutbox?.operationType === 'intentional_reset';
-
-          const devicePredatesRemoteReset = Boolean(
-            remoteResetRecord &&
-              !isRemoteResetAck &&
-              (syncMetaRef.current.lastSyncedHash === null ||
-                syncMetaRef.current.lastSyncedRevision < remoteResetRecord.revision ||
-                (currentOutbox && currentOutbox.baseRevision < remoteResetRecord.revision))
-          );
-
-          if (
-            status === 'conflict' ||
-            status === 'remote_ahead' ||
-            (devicePredatesRemoteReset && !localEmpty)
-          ) {
-            setModalState({
-              kind: 'conflict',
-              context: {
-                status: 'conflict',
-                fileId,
-                fileName: remote.meta.name || fileName,
-                localHash: currentHash,
-                remoteHash: remote.parsed.sha256,
-                remoteRevision: remote.parsed.revision,
-                remoteUpdatedAt:
-                  remote.parsed.updatedAt ?? remote.meta.modifiedTime ?? null,
-                remoteHeadRevisionId: remote.meta.headRevisionId ?? null,
-                remoteServerVersion: remote.meta.version ?? null,
-                remoteState: remote.parsed.state,
-                remoteUnknownFields: remote.parsed.unknownFields,
-                lastSyncedHash: syncMetaRef.current.lastSyncedHash,
-                lastSyncedRevision: syncMetaRef.current.lastSyncedRevision,
-                remoteIntentionalReset: remoteResetRecord,
-              },
-            });
-            setStatusFeedback({
-              ok: false,
-              text: 'O arquivo no Google Drive foi atualizado por outro computador antes do envio. Escolha como resolver.',
-            });
-            return;
-          }
-
-          if (localEmpty && !remoteEmpty && !isIntentionalReset) {
-            setStatusFeedback({
-              ok: false,
-              text: 'Envio bloqueado por segurança: este computador está sem progresso enquanto o Google Drive possui dados salvos.',
-            });
-            return;
-          }
-
-          if (isIntentionalReset && currentOutbox && localEmpty) {
-            const hasSnap = Boolean(
-              currentOutbox.snapshotId && (await hasSnapshotInIndexedDB(currentOutbox.snapshotId))
-            );
-            const baseMismatch =
-              !currentOutbox.baseHash ||
-              currentOutbox.baseHash !== remote.parsed.sha256 ||
-              currentOutbox.baseRevision !== remote.parsed.revision;
-
-            if (!hasSnap || baseMismatch) {
-              setModalState({
-                kind: 'conflict',
-                context: {
-                  status: 'conflict',
-                  fileId,
-                  fileName: remote.meta.name || fileName,
-                  localHash: currentHash,
-                  remoteHash: remote.parsed.sha256,
-                  remoteRevision: remote.parsed.revision,
-                  remoteUpdatedAt:
-                    remote.parsed.updatedAt ?? remote.meta.modifiedTime ?? null,
-                  remoteHeadRevisionId: remote.meta.headRevisionId ?? null,
-                  remoteServerVersion: remote.meta.version ?? null,
-                  remoteState: remote.parsed.state,
-                  remoteUnknownFields: remote.parsed.unknownFields,
-                  lastSyncedHash: syncMetaRef.current.lastSyncedHash,
-                  lastSyncedRevision: syncMetaRef.current.lastSyncedRevision,
-                  remoteIntentionalReset: remoteResetRecord,
-                  conflictReason: !hasSnap
-                    ? 'Reset intencional bloqueado: snapshot local pré-reset obrigatório não encontrado.'
-                    : 'O arquivo no Google Drive mudou desde que o reset intencional foi solicitado.',
-                },
-              });
-              return;
-            }
-          }
-
-          const safeRevision = Math.max(nextRevision, remote.parsed.revision + 1);
-          const resetOperationPayload: DriveResetOperation | null =
-            isIntentionalReset && currentOutbox && localEmpty
-              ? {
-                  type: 'intentional_reset',
-                  changeId: currentOutbox.changeId,
-                  timestamp: currentOutbox.operationTimestamp ?? currentOutbox.createdAt,
-                  deviceId: currentOutbox.deviceId,
-                  baseHash: currentOutbox.baseHash,
-                  baseRevision: currentOutbox.baseRevision,
-                  baseHeadRevisionId: currentOutbox.baseHeadRevisionId,
-                  targetSha256: currentHash,
-                }
-              : null;
-          const nextLastConfirmedReset: DriveResetRecord | null = resetOperationPayload
-            ? { ...resetOperationPayload, revision: safeRevision }
-            : (syncMetaRef.current.lastConfirmedReset ?? remote.parsed.lastConfirmedReset ?? null);
-
-          const outcome = await executeConfirmedPatch({
-            transport: googleDriveTransport,
-            token,
-            fileId,
-            fileName: remote.meta.name || fileName,
-            stateToPush: stateRef.current,
-            unknownFieldsToPush: unknownRef.current,
-            metadata: syncMetaRef.current,
-            remoteBeforePatch: remote,
-            nextRevision: safeRevision,
-            outboxItem: currentOutbox,
-            operation: resetOperationPayload,
-            lastConfirmedReset: nextLastConfirmedReset,
-          });
-
-          if (!outcome.ok) {
-            await refreshOutboxFromDB();
-            setModalState({ kind: 'conflict', context: outcome.context });
-            setStatusFeedback({ ok: false, text: outcome.message });
-            return;
-          }
-
-          if (currentOutbox) {
-            await clearOutboxItemsByIdsInDB([currentOutbox.id]);
-          } else {
-            await clearOutboxItemsByIdsInDB(allOutbox.map((i) => i.id));
-          }
-          await refreshOutboxFromDB();
-
-          const confirmedResetPatch = outcome.confirmedOperation
-            ? recordAcknowledgedReset(syncMetaRef.current, {
-                ...outcome.confirmedOperation,
-                revision: outcome.confirmedRevision,
-              })
-            : outcome.confirmedLastReset
-              ? { lastConfirmedReset: outcome.confirmedLastReset }
-              : {};
-
-          updateSyncMetadata({
-            fileId: outcome.fileId,
-            fileName: outcome.fileName,
-            lastSyncedHash: outcome.confirmedSha256,
-            lastSyncedRevision: outcome.confirmedRevision,
-            lastSyncedAt: outcome.confirmedAt,
-            lastSyncedHeadRevisionId: outcome.confirmedHeadRevisionId,
-            lastSyncedServerVersion: outcome.confirmedServerVersion,
-            lastConfirmedAt: outcome.confirmedAt,
-            lastRemoteHash: outcome.confirmedSha256,
-            lastRemoteRevision: outcome.confirmedRevision,
-            lastRemoteUpdatedAt: outcome.remoteUpdatedAt,
-            lastRemoteHeadRevisionId: outcome.confirmedHeadRevisionId,
-            lastRemoteServerVersion: outcome.confirmedServerVersion,
-            ...confirmedResetPatch,
-            lastError: null,
-          });
-          broadcastSyncCompleted(outcome.confirmedSha256, outcome.confirmedRevision);
-          setStatusFeedback({
-            ok: true,
-            text: outcome.confirmedOperation
-              ? 'Reset intencional confirmado por GET posterior ao PATCH no Google Drive.'
-              : 'Backup oficial atualizado e confirmado por GET posterior no Google Drive.',
-          });
-          notify(
-            outcome.confirmedOperation
-              ? 'Reset intencional sincronizado com o Google Drive.'
-              : 'Progresso sincronizado e confirmado no Google Drive.'
-          );
+        fileId,
+        fileName,
+        nextRevision,
+        session: sessionIdentityRef.current,
+        metadata: syncMetaRef.current,
+        localState: stateRef.current,
+        localUnknownFields: unknownRef.current,
+        localHash: localHashRef.current,
+        updateSyncMetadata,
+        onOutboxChanged: () => {
+          void refreshOutboxFromDB();
         },
       });
 
-      if (!lockOutcome.acquired) {
-        setStatusFeedback({ ok: false, text: lockOutcome.reason });
+      if (outcome.status === 'blocked_account') {
+        setAccountBlockedReason(outcome.message);
+        updateSyncMetadata({ lastError: outcome.message });
+        setStatusFeedback({ ok: false, text: outcome.message });
+        return;
       }
+
+      if (outcome.status === 'blocked_concurrency') {
+        setConcurrencyBlockedReason(outcome.reason);
+        setStatusFeedback({ ok: false, text: outcome.reason });
+        return;
+      }
+
+      if (outcome.status === 'blocked_empty_local') {
+        setStatusFeedback({ ok: false, text: outcome.message });
+        return;
+      }
+
+      if (outcome.status === 'conflict') {
+        setModalState({ kind: 'conflict', context: outcome.context });
+        setStatusFeedback({ ok: false, text: outcome.message });
+        return;
+      }
+
+      if (outcome.status === 'recovered_in_sync') {
+        broadcastSyncCompleted(outcome.confirmedSha256, outcome.confirmedRevision);
+        setStatusFeedback({
+          ok: true,
+          text:
+            outcome.remainingOutboxCount > 0
+              ? 'Operação anterior já estava confirmada no Google Drive via GET; alterações posteriores permanecem na fila para envio separado.'
+              : 'Alteração pendente já estava confirmada no Google Drive após verificação GET; fila limpa sem duplicação.',
+        });
+        notify('Estado no Google Drive confirmado via GET.');
+        return;
+      }
+
+      broadcastSyncCompleted(outcome.confirmedSha256, outcome.confirmedRevision);
+      const hasRemaining = outcome.remainingOutboxCount > 0;
+      setStatusFeedback({
+        ok: true,
+        text: outcome.confirmedOperation
+          ? hasRemaining
+            ? 'Reset intencional confirmado por GET posterior ao PATCH; novas alterações pós-reset permanecem na fila para o próximo ciclo.'
+            : 'Reset intencional confirmado por GET posterior ao PATCH no Google Drive.'
+          : 'Backup oficial atualizado e confirmado por GET posterior no Google Drive.',
+      });
+      notify(
+        outcome.confirmedOperation
+          ? 'Reset intencional sincronizado com o Google Drive.'
+          : 'Progresso sincronizado e confirmado no Google Drive.'
+      );
     } catch (err) {
       handleDriveError(err, 'Falha ao enviar atualização para o Google Drive.');
     } finally {
@@ -1504,6 +1354,7 @@ export function useDriveSync({
         nextState: remoteState,
         unknownFields: remoteUnknownFields,
         snapshotReason: 'pre_restore',
+        clearOutbox: true,
       });
       const nowIso = new Date().toISOString();
       const ackPatch = remoteIntentionalReset

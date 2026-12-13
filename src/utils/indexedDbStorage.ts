@@ -18,6 +18,13 @@ export const IDB_KEY = 'state_v1';
 export const IDB_UNKNOWN_KEY = 'unknown_fields_v1';
 export const IDB_VERSION_KEY = 'state_version_v1';
 export const MAX_LOCAL_SNAPSHOTS = 10;
+export const PROTECTED_SNAPSHOT_QUOTAS: Record<LocalSnapshotRecord['reason'], number> = {
+  pre_reset: 5,
+  pre_restore: 4,
+  pre_merge: 3,
+  pre_import: 2,
+  manual: 1,
+};
 
 export interface LocalVersionMeta {
   version: number;
@@ -124,6 +131,7 @@ export interface CommitLocalStateParams {
   localHash: string;
   tabId: string;
   expectedLocalVersion?: number | null;
+  clearOutbox?: boolean;
   outboxDraft?: Omit<
     SyncOutboxItem,
     'id' | 'createdAt' | 'updatedAt' | 'attempts' | 'status' | 'failureReason' | 'localVersion'
@@ -226,6 +234,9 @@ export async function commitLocalStateTransaction(
         );
 
         let committedOutboxItem: SyncOutboxItem | null = null;
+        if (!params.outboxDraft && params.clearOutbox) {
+          existingOutbox.forEach((item) => outboxStore.delete(item.id));
+        }
         if (params.outboxDraft) {
           const draft = params.outboxDraft;
           const draftOpType = draft.operationType ?? 'normal';
@@ -388,9 +399,13 @@ export async function listOutboxItemsFromDB(): Promise<SyncOutboxItem[]> {
       const tx = db.transaction(IDB_OUTBOX_STORE, 'readonly');
       const req = tx.objectStore(IDB_OUTBOX_STORE).getAll();
       req.onsuccess = () => {
-        const list = ((req.result as SyncOutboxItem[] | undefined) ?? []).sort((a, b) =>
-          a.createdAt.localeCompare(b.createdAt)
-        );
+        const list = ((req.result as SyncOutboxItem[] | undefined) ?? []).sort((a, b) => {
+          const verDiff = (a.localVersion ?? 0) - (b.localVersion ?? 0);
+          if (verDiff !== 0) return verDiff;
+          const timeDiff = a.createdAt.localeCompare(b.createdAt);
+          if (timeDiff !== 0) return timeDiff;
+          return a.id.localeCompare(b.id);
+        });
         resolve(list);
       };
       req.onerror = () => resolve([]);
@@ -505,19 +520,69 @@ export async function saveSnapshotStrictToIndexedDB(record: LocalSnapshotRecord)
   }
   return new Promise((resolve, reject) => {
     try {
-      const tx = db.transaction(IDB_SNAPSHOTS_STORE, 'readwrite');
+      const tx = db.transaction([IDB_SNAPSHOTS_STORE, IDB_OUTBOX_STORE], 'readwrite');
       const store = tx.objectStore(IDB_SNAPSHOTS_STORE);
+      const outboxStore = tx.objectStore(IDB_OUTBOX_STORE);
       store.put(record);
-      const allReq = store.getAll();
-      allReq.onsuccess = () => {
-        const list = (allReq.result as LocalSnapshotRecord[] | undefined) ?? [];
-        if (list.length > MAX_LOCAL_SNAPSHOTS) {
-          const sorted = [...list].sort((a, b) => b.createdAt.localeCompare(a.createdAt));
-          sorted.slice(MAX_LOCAL_SNAPSHOTS).forEach((oldItem) => {
-            store.delete(oldItem.id);
-          });
+      const allSnapshotsReq = store.getAll();
+      const allOutboxReq = outboxStore.getAll();
+
+      let allSnapshots: LocalSnapshotRecord[] | null = null;
+      let allOutbox: SyncOutboxItem[] | null = null;
+      let outboxReadFailed = false;
+
+      const tryApplyRetentionPolicy = () => {
+        if (allSnapshots === null || (allOutbox === null && !outboxReadFailed)) return;
+        // Se não for possível verificar as pendências da outbox com segurança, preserva todos os snapshots
+        if (outboxReadFailed || allOutbox === null) return;
+        if (allSnapshots.length <= MAX_LOCAL_SNAPSHOTS) return;
+
+        const newestFirst = [...allSnapshots].sort((a, b) => {
+          const timeDiff = b.createdAt.localeCompare(a.createdAt);
+          if (timeDiff !== 0) return timeDiff;
+          return b.id.localeCompare(a.id);
+        });
+
+        const pinnedIds = new Set<string>([record.id]);
+        for (const outboxItem of allOutbox) {
+          if (outboxItem.snapshotId) {
+            pinnedIds.add(outboxItem.snapshotId);
+          }
+        }
+
+        // Protege quotas mínimas de snapshots críticos por motivo de recuperação
+        (Object.keys(PROTECTED_SNAPSHOT_QUOTAS) as LocalSnapshotRecord['reason'][]).forEach(
+          (reason) => {
+            const quota = PROTECTED_SNAPSHOT_QUOTAS[reason];
+            if (quota <= 0) return;
+            newestFirst
+              .filter((snap) => snap.reason === reason)
+              .slice(0, quota)
+              .forEach((snap) => pinnedIds.add(snap.id));
+          }
+        );
+
+        const unpinnedOldestFirst = newestFirst.filter((snap) => !pinnedIds.has(snap.id)).reverse();
+        let remainingTotal = newestFirst.length;
+        for (const candidate of unpinnedOldestFirst) {
+          if (remainingTotal <= MAX_LOCAL_SNAPSHOTS) break;
+          store.delete(candidate.id);
+          remainingTotal -= 1;
         }
       };
+
+      allSnapshotsReq.onsuccess = () => {
+        allSnapshots = (allSnapshotsReq.result as LocalSnapshotRecord[] | undefined) ?? [];
+        tryApplyRetentionPolicy();
+      };
+      allOutboxReq.onsuccess = () => {
+        allOutbox = (allOutboxReq.result as SyncOutboxItem[] | undefined) ?? [];
+        tryApplyRetentionPolicy();
+      };
+      allOutboxReq.onerror = () => {
+        outboxReadFailed = true;
+      };
+
       tx.oncomplete = () => {
         db.close();
         resolve();

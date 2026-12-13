@@ -26,7 +26,7 @@ import {
   parseAndValidateBackupEnvelope,
 } from '../utils/driveSync';
 import {
-  clearOutboxItemsByIdsInDB,
+  CommitLocalStateParams,
   commitLocalStateTransaction,
   listOutboxItemsFromDB,
   listSnapshotsFromIndexedDB,
@@ -188,6 +188,135 @@ export async function executeIntentionalProgressResetTransaction(params: {
     outboxItem: commitRes.outboxItem,
     snapshot: preResetSnapshot,
     changeId,
+  };
+}
+
+export class LocalPersistenceCommitError extends Error {
+  readonly reason: 'CONCURRENT_TAB_WRITE' | 'IDB_UNAVAILABLE' | 'TRANSACTION_FAILED';
+  readonly currentVersion?: number;
+  readonly currentState?: StudentProgressState | null;
+  readonly currentUnknownFields?: UnknownEnvelopeFields | null;
+
+  constructor(
+    reason: 'CONCURRENT_TAB_WRITE' | 'IDB_UNAVAILABLE' | 'TRANSACTION_FAILED',
+    message: string,
+    concurrent?: {
+      currentVersion?: number;
+      currentState?: StudentProgressState | null;
+      currentUnknownFields?: UnknownEnvelopeFields | null;
+    }
+  ) {
+    super(message);
+    this.name = 'LocalPersistenceCommitError';
+    this.reason = reason;
+    this.currentVersion = concurrent?.currentVersion;
+    this.currentState = concurrent?.currentState;
+    this.currentUnknownFields = concurrent?.currentUnknownFields;
+  }
+}
+
+export interface ApplySyncedStateTransactionResult {
+  ok: true;
+  state: StudentProgressState;
+  unknownFields: UnknownEnvelopeFields;
+  localHash: string;
+  localVersion: number;
+  outboxItem: SyncOutboxItem | null;
+}
+
+/**
+ * Aplica estado sincronizado (restauração ou merge) com persistência atômica direta no IndexedDB:
+ * 1) Grava snapshot obrigatório se snapshotReason for informado; em falha, aborta sem alterações;
+ * 2) Executa e aguarda commitLocalStateTransaction (estado + unknownFields + localVersion + limpeza atômica de outbox se aplicável);
+ * 3) Em qualquer falha no commit, lança erro preservando estado local anterior e impedindo atualização de lastSyncedHash.
+ */
+export async function executeApplySyncedStateTransaction(params: {
+  nextState: StudentProgressState;
+  unknownFields?: UnknownEnvelopeFields;
+  snapshotReason?: LocalSnapshotRecord['reason'];
+  currentState: StudentProgressState;
+  currentUnknownFields: UnknownEnvelopeFields;
+  tabId: string;
+  expectedLocalVersion?: number | null;
+  enqueueOutbox?: boolean;
+  clearOutbox?: boolean;
+  outboxDraft?: CommitLocalStateParams['outboxDraft'];
+  saveSnapshotStrict?: (record: LocalSnapshotRecord) => Promise<void>;
+  commitTransaction?: typeof commitLocalStateTransaction;
+}): Promise<ApplySyncedStateTransactionResult> {
+  const {
+    nextState,
+    unknownFields,
+    snapshotReason,
+    currentState,
+    currentUnknownFields,
+    tabId,
+    expectedLocalVersion,
+    enqueueOutbox = false,
+    clearOutbox,
+    outboxDraft = null,
+    saveSnapshotStrict = saveSnapshotStrictToIndexedDB,
+    commitTransaction = commitLocalStateTransaction,
+  } = params;
+
+  if (snapshotReason) {
+    let prevHash = '';
+    try {
+      prevHash = await computeProgressHash(currentState, currentUnknownFields);
+    } catch {
+      prevHash = `snap-${Date.now()}`;
+    }
+    const snapRecord: LocalSnapshotRecord = {
+      id: `snap-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      createdAt: new Date().toISOString(),
+      reason: snapshotReason,
+      hash: prevHash,
+      state: normalizeLoadedState(currentState),
+    };
+    try {
+      await saveSnapshotStrict(snapRecord);
+    } catch (err) {
+      if (err instanceof SnapshotPersistenceError) throw err;
+      throw new SnapshotPersistenceError(
+        'Não foi possível salvar o snapshot local obrigatório antes de aplicar dados remotos.'
+      );
+    }
+  }
+
+  const normalizedNext = normalizeLoadedState(nextState);
+  const nextUnknown: UnknownEnvelopeFields = unknownFields ?? currentUnknownFields;
+  const nextHash = await computeProgressHash(normalizedNext, nextUnknown);
+  const shouldClearOutbox = !enqueueOutbox && (clearOutbox ?? true);
+
+  const commitRes = await commitTransaction({
+    state: normalizedNext,
+    unknownFields: nextUnknown,
+    localHash: nextHash,
+    tabId,
+    expectedLocalVersion,
+    clearOutbox: shouldClearOutbox,
+    outboxDraft: enqueueOutbox ? outboxDraft : null,
+  });
+
+  if (!commitRes.ok) {
+    const msg =
+      commitRes.reason === 'CONCURRENT_TAB_WRITE'
+        ? 'Outra aba do PetroLab salvou alterações primeiro; aplicação abortada para preservar o estado mais recente.'
+        : 'Não foi possível confirmar a gravação no IndexedDB ao aplicar os dados sincronizados. Estado anterior preservado.';
+    throw new LocalPersistenceCommitError(commitRes.reason, msg, {
+      currentVersion: commitRes.currentVersion,
+      currentState: commitRes.currentState,
+      currentUnknownFields: commitRes.currentUnknownFields,
+    });
+  }
+
+  return {
+    ok: true,
+    state: normalizedNext,
+    unknownFields: nextUnknown,
+    localHash: nextHash,
+    localVersion: commitRes.localVersion,
+    outboxItem: commitRes.outboxItem,
   };
 }
 
@@ -1344,24 +1473,95 @@ export function useProgressStore() {
       unknownFields?: UnknownEnvelopeFields;
       snapshotReason?: LocalSnapshotRecord['reason'];
       enqueueOutbox?: boolean;
+      clearOutbox?: boolean;
     }) => {
-      if (params.snapshotReason) {
-        await saveLocalSnapshot(params.snapshotReason, stateRef.current);
-      }
-      commitModeRef.current = params.enqueueOutbox ? 'mutation' : 'sync_apply';
-      if (params.unknownFields) {
-        setUnknownFields(params.unknownFields);
-      }
-      setState(normalizeLoadedState(params.nextState));
-      if (!params.enqueueOutbox) {
-        const current = await listOutboxItemsFromDB();
-        if (current.length > 0) {
-          await clearOutboxItemsByIdsInDB(current.map((i) => i.id));
-          setOutboxItems(await listOutboxItemsFromDB());
+      const meta = syncMetaRef.current;
+      let txRes: ApplySyncedStateTransactionResult;
+      try {
+        let draftHash = '';
+        let outboxDraft: CommitLocalStateParams['outboxDraft'] = null;
+        if (params.enqueueOutbox) {
+          const normalized = normalizeLoadedState(params.nextState);
+          const nextUnknown = params.unknownFields ?? unknownFieldsRef.current;
+          draftHash = await computeProgressHash(normalized, nextUnknown);
+          outboxDraft = {
+            accountUid: meta.boundAccountUid,
+            googleAccountId: meta.boundGoogleAccountId,
+            drivePermissionId: meta.boundDrivePermissionId,
+            deviceId: meta.installationId,
+            tabId,
+            changeId: `change-${draftHash.slice(0, 16)}`,
+            baseHash: meta.lastSyncedHash,
+            baseRevision: meta.lastSyncedRevision,
+            baseHeadRevisionId: meta.lastSyncedHeadRevisionId,
+            localHash: draftHash,
+            stateSnapshot: normalized,
+            unknownFieldsSnapshot: nextUnknown,
+          };
         }
+
+        txRes = await executeApplySyncedStateTransaction({
+          nextState: params.nextState,
+          unknownFields: params.unknownFields,
+          snapshotReason: params.snapshotReason,
+          currentState: stateRef.current,
+          currentUnknownFields: unknownFieldsRef.current,
+          tabId,
+          expectedLocalVersion: localVersionRef.current,
+          enqueueOutbox: Boolean(params.enqueueOutbox),
+          clearOutbox: params.clearOutbox,
+          outboxDraft,
+        });
+      } catch (err) {
+        if (err instanceof LocalPersistenceCommitError) {
+          if (err.reason === 'CONCURRENT_TAB_WRITE') {
+            if (err.currentState) {
+              commitModeRef.current = 'external_reload';
+              setState(err.currentState);
+            }
+            if (err.currentUnknownFields) {
+              setUnknownFields(err.currentUnknownFields);
+            }
+            if (typeof err.currentVersion === 'number') {
+              localVersionRef.current = err.currentVersion;
+              setLocalVersion(err.currentVersion);
+            }
+          } else {
+            setLocalPersistenceConfirmed(false);
+          }
+          setStorageWarning(err.message);
+        } else if (err instanceof SnapshotPersistenceError) {
+          setStorageWarning(err.message);
+        }
+        throw err;
       }
+
+      commitModeRef.current = 'external_reload';
+      localVersionRef.current = txRes.localVersion;
+      stateRef.current = txRes.state;
+      unknownFieldsRef.current = txRes.unknownFields;
+
+      setLocalVersion(txRes.localVersion);
+      setLocalHash(txRes.localHash);
+      setLocalPersistenceConfirmed(true);
+      setUnknownFields(txRes.unknownFields);
+      setState(txRes.state);
+
+      const [latestOutbox, latestSnapshots] = await Promise.all([
+        listOutboxItemsFromDB(),
+        listSnapshotsFromIndexedDB(),
+      ]);
+      setOutboxItems(latestOutbox);
+      setSnapshots(latestSnapshots);
+
+      tabBusRef.current?.post({
+        type: 'STATE_PERSISTED',
+        sourceTabId: tabId,
+        localVersion: txRes.localVersion,
+        localHash: txRes.localHash,
+      });
     },
-    [saveLocalSnapshot]
+    [tabId]
   );
 
   const restoreSnapshot = useCallback(

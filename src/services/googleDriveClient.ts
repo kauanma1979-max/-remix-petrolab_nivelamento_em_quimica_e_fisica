@@ -358,20 +358,166 @@ export async function downloadDriveFileContent(token: string, fileId: string): P
   return res.text();
 }
 
+export const MAX_REVISION_PAGES = 100;
+
+export class IncompleteRevisionPaginationError extends DriveClientError {
+  readonly partialRevisions: DriveRevisionSummary[];
+  readonly pagesFetched: number;
+
+  constructor(message: string, partialRevisions: DriveRevisionSummary[], pagesFetched: number, status?: number) {
+    super('UNKNOWN', message, status);
+    this.name = 'IncompleteRevisionPaginationError';
+    this.partialRevisions = partialRevisions;
+    this.pagesFetched = pagesFetched;
+  }
+}
+
+export interface RevisionPaginationResult {
+  revisions: DriveRevisionSummary[];
+  complete: boolean;
+  pagesFetched: number;
+  incompleteReason?: string;
+}
+
+function sortRevisionsChronologically(revisions: DriveRevisionSummary[]): DriveRevisionSummary[] {
+  const deduped = new Map<string, { rev: DriveRevisionSummary; seq: number }>();
+  revisions.forEach((rev, idx) => {
+    if (!rev || typeof rev.id !== 'string' || !rev.id.trim()) return;
+    const prev = deduped.get(rev.id);
+    deduped.set(rev.id, { rev, seq: prev ? prev.seq : idx });
+  });
+
+  return Array.from(deduped.values())
+    .sort((a, b) => {
+      const tA = a.rev.modifiedTime ? Date.parse(a.rev.modifiedTime) : NaN;
+      const tB = b.rev.modifiedTime ? Date.parse(b.rev.modifiedTime) : NaN;
+      if (Number.isFinite(tA) && Number.isFinite(tB) && tA !== tB) {
+        return tA - tB;
+      }
+      return a.seq - b.seq;
+    })
+    .map((entry) => entry.rev);
+}
+
+export async function listDriveFileRevisionsPaginated(
+  token: string,
+  fileId: string,
+  options?: { pageSize?: number; maxPages?: number }
+): Promise<RevisionPaginationResult> {
+  const pageSize = Math.max(1, Math.min(1000, options?.pageSize ?? 100));
+  const maxPages = Math.max(1, options?.maxPages ?? MAX_REVISION_PAGES);
+
+  const collected: DriveRevisionSummary[] = [];
+  const seenPageTokens = new Set<string>();
+  let currentPageToken: string | undefined;
+  let pagesFetched = 0;
+
+  while (true) {
+    if (pagesFetched >= maxPages) {
+      return {
+        revisions: sortRevisionsChronologically(collected),
+        complete: false,
+        pagesFetched,
+        incompleteReason: `Paginação de revisões do Google Drive interrompida após atingir o limite de segurança de ${maxPages} páginas; histórico incompleto.`,
+      };
+    }
+
+    const params = new URLSearchParams({
+      fields: 'nextPageToken,revisions(id,modifiedTime,size,keepForever)',
+      pageSize: String(pageSize),
+    });
+    if (currentPageToken) {
+      params.set('pageToken', currentPageToken);
+    }
+
+    const res = await driveFetch(
+      `${DRIVE_API_BASE}/files/${encodeURIComponent(fileId)}/revisions?${params.toString()}`,
+      token
+    );
+    pagesFetched += 1;
+
+    let payload: { revisions?: unknown; nextPageToken?: unknown } | null = null;
+    try {
+      payload = (await res.json()) as { revisions?: unknown; nextPageToken?: unknown };
+    } catch {
+      throw new IncompleteRevisionPaginationError(
+        'Resposta JSON inválida ou incompleta ao listar revisões do Google Drive.',
+        sortRevisionsChronologically(collected),
+        pagesFetched,
+        res.status
+      );
+    }
+
+    if (!payload || typeof payload !== 'object' || !Array.isArray(payload.revisions)) {
+      throw new IncompleteRevisionPaginationError(
+        'Resposta incompleta do Google Drive ao listar revisões (lista de revisões ausente).',
+        sortRevisionsChronologically(collected),
+        pagesFetched,
+        res.status
+      );
+    }
+
+    for (const item of payload.revisions) {
+      if (item && typeof item === 'object' && typeof (item as DriveRevisionSummary).id === 'string') {
+        collected.push(item as DriveRevisionSummary);
+      }
+    }
+
+    if (payload.nextPageToken === undefined || payload.nextPageToken === null || payload.nextPageToken === '') {
+      return {
+        revisions: sortRevisionsChronologically(collected),
+        complete: true,
+        pagesFetched,
+      };
+    }
+
+    if (typeof payload.nextPageToken !== 'string') {
+      return {
+        revisions: sortRevisionsChronologically(collected),
+        complete: false,
+        pagesFetched,
+        incompleteReason: 'Token de paginação inválido (nextPageToken) retornado pelo Google Drive.',
+      };
+    }
+
+    const nextToken = payload.nextPageToken.trim();
+    if (!nextToken) {
+      return {
+        revisions: sortRevisionsChronologically(collected),
+        complete: true,
+        pagesFetched,
+      };
+    }
+
+    if (nextToken === currentPageToken || seenPageTokens.has(nextToken)) {
+      return {
+        revisions: sortRevisionsChronologically(collected),
+        complete: false,
+        pagesFetched,
+        incompleteReason:
+          'Paginação de revisões do Google Drive interrompida por detecção de nextPageToken repetido; histórico incompleto.',
+      };
+    }
+
+    seenPageTokens.add(nextToken);
+    currentPageToken = nextToken;
+  }
+}
+
 export async function listDriveFileRevisions(
   token: string,
   fileId: string
 ): Promise<DriveRevisionSummary[]> {
-  const params = new URLSearchParams({
-    fields: 'revisions(id,modifiedTime,size,keepForever)',
-    pageSize: '100',
-  });
-  const res = await driveFetch(
-    `${DRIVE_API_BASE}/files/${encodeURIComponent(fileId)}/revisions?${params.toString()}`,
-    token
-  );
-  const payload = (await res.json()) as { revisions?: DriveRevisionSummary[] };
-  return Array.isArray(payload.revisions) ? payload.revisions : [];
+  const result = await listDriveFileRevisionsPaginated(token, fileId);
+  if (!result.complete) {
+    throw new IncompleteRevisionPaginationError(
+      result.incompleteReason ??
+        'Paginação de revisões do Google Drive ficou incompleta.',
+      result.revisions,
+      result.pagesFetched
+    );
+  }
+  return result.revisions;
 }
 
 export async function downloadDriveRevisionContent(
