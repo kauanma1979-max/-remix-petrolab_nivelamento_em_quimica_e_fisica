@@ -44,6 +44,175 @@ import {
 import { normalizeLoadedState } from './progressState';
 import { canGuaranteeCrossTabMutex, runWithCrossTabLock } from './tabCoordinator';
 
+export const MAX_AUTO_SYNC_RETRIES = 4;
+export const AUTO_RETRY_BASE_MS = 4_000;
+export const AUTO_RETRY_MAX_MS = 60_000;
+export const VISIBILITY_SYNC_COOLDOWN_MS = 20_000;
+export const BACKGROUND_POLL_MIN_INTERVAL_MS = 45_000;
+
+export type SyncErrorCategory =
+  | 'offline_or_network'
+  | 'rate_limit_or_server'
+  | 'busy_lock'
+  | 'auth_expired'
+  | 'permission_denied'
+  | 'not_found'
+  | 'cancelled'
+  | 'integrity_or_schema'
+  | 'snapshot_error'
+  | 'permanent_other';
+
+export interface SyncErrorClassification {
+  transient: boolean;
+  category: SyncErrorCategory;
+  requiresReconnect: boolean;
+  message: string;
+}
+
+export function classifySyncError(err: unknown): SyncErrorClassification {
+  if (err instanceof SnapshotPersistenceError) {
+    return {
+      transient: false,
+      category: 'snapshot_error',
+      requiresReconnect: false,
+      message: err.message,
+    };
+  }
+
+  if (err instanceof DriveClientError) {
+    if (err.code === 'CANCELLED') {
+      return {
+        transient: false,
+        category: 'cancelled',
+        requiresReconnect: false,
+        message: err.message,
+      };
+    }
+    if (err.code === 'AUTH_EXPIRED' || err.status === 401) {
+      return {
+        transient: false,
+        category: 'auth_expired',
+        requiresReconnect: true,
+        message: err.message,
+      };
+    }
+    if (err.code === 'PERMISSION_DENIED' || err.status === 403) {
+      return {
+        transient: false,
+        category: 'permission_denied',
+        requiresReconnect: false,
+        message: err.message,
+      };
+    }
+    if (err.code === 'NOT_FOUND' || err.status === 404) {
+      return {
+        transient: false,
+        category: 'not_found',
+        requiresReconnect: false,
+        message: err.message,
+      };
+    }
+    if (err.code === 'OFFLINE') {
+      return {
+        transient: true,
+        category: 'offline_or_network',
+        requiresReconnect: false,
+        message: err.message,
+      };
+    }
+    const status = err.status ?? 0;
+    if (
+      status === 408 ||
+      status === 429 ||
+      (status >= 500 && status <= 504) ||
+      /timeout|timed out|network|fetch|temporar|429|500|502|503|504/i.test(err.message)
+    ) {
+      return {
+        transient: true,
+        category: 'rate_limit_or_server',
+        requiresReconnect: false,
+        message: err.message,
+      };
+    }
+    return {
+      transient: false,
+      category: 'permanent_other',
+      requiresReconnect: false,
+      message: err.message,
+    };
+  }
+
+  const msg = err instanceof Error ? err.message : String(err ?? 'Erro desconhecido na sincronização.');
+  if (/SHA-256|INVALID_JSON|INVALID_SCHEMA|HASH_MISMATCH|adulterado|corrompido/i.test(msg)) {
+    return {
+      transient: false,
+      category: 'integrity_or_schema',
+      requiresReconnect: false,
+      message: msg,
+    };
+  }
+  if (/timeout|timed out|econnreset|network|failed to fetch|temporar|429|500|502|503|504/i.test(msg)) {
+    return {
+      transient: true,
+      category: 'rate_limit_or_server',
+      requiresReconnect: false,
+      message: msg,
+    };
+  }
+
+  return {
+    transient: false,
+    category: 'permanent_other',
+    requiresReconnect: false,
+    message: msg,
+  };
+}
+
+export function computeAutoRetryDelayMs(
+  attemptNumber: number,
+  jitterRandom: number = Math.random()
+): number {
+  const safeAttempt = Math.max(1, Math.floor(attemptNumber));
+  const raw = Math.min(AUTO_RETRY_MAX_MS, AUTO_RETRY_BASE_MS * Math.pow(2, safeAttempt - 1));
+  const clampedRandom = Math.min(1, Math.max(0, Number.isFinite(jitterRandom) ? jitterRandom : 0.5));
+  const jitterFactor = 0.8 + clampedRandom * 0.4;
+  return Math.round(raw * jitterFactor);
+}
+
+export type StartupAuthPhase =
+  | 'initializing'
+  | 'needs_first_auth'
+  | 'needs_reconnect'
+  | 'connected_unbound'
+  | 'ready'
+  | 'local_only';
+
+export function resolveStartupAuthPhase(params: {
+  isHydrated: boolean;
+  isAuthInitialized: boolean;
+  isConnected: boolean;
+  needsReconnect: boolean;
+  hasBoundFile: boolean;
+  authDismissed: boolean;
+  isOnline?: boolean;
+}): StartupAuthPhase {
+  const {
+    isHydrated,
+    isAuthInitialized,
+    isConnected,
+    needsReconnect,
+    hasBoundFile,
+    authDismissed,
+    isOnline = true,
+  } = params;
+
+  if (!isHydrated || !isAuthInitialized) return 'initializing';
+  if (isConnected) return hasBoundFile ? 'ready' : 'connected_unbound';
+  if (authDismissed || !isOnline) return 'local_only';
+  if (needsReconnect || hasBoundFile) return 'needs_reconnect';
+  return 'needs_first_auth';
+}
+
 export interface RemoteInspectionResult {
   meta: DriveFileSummary;
   parsed: Extract<ParseEnvelopeResult, { ok: true }>;
@@ -642,6 +811,20 @@ export type SyncCycleResult =
       fileName: string;
       resetChangeId: string;
       localVersion: number;
+      appliedState?: StudentProgressState;
+    }
+  | {
+      status: 'auto_restored';
+      confirmedSha256: string;
+      confirmedRevision: number;
+      confirmedHeadRevisionId: string | null;
+      confirmedServerVersion: string | null;
+      confirmedAt: string;
+      remoteUpdatedAt: string | null;
+      fileName: string;
+      localVersion: number;
+      hadLocalProgressReplaced: boolean;
+      appliedState: StudentProgressState;
     }
   | {
       status: 'pushed_confirmed';
@@ -689,6 +872,7 @@ export async function executeSafeSyncCycle(params: {
   localPersistenceConfirmed: boolean;
   mode: 'auto' | 'manual';
   openConfirmOnPush?: boolean;
+  autoApplySafeRemote?: boolean;
   saveLocalSnapshot?: (
     reason: LocalSnapshotRecord['reason'],
     targetState?: StudentProgressState
@@ -715,6 +899,7 @@ export async function executeSafeSyncCycle(params: {
     localPersistenceConfirmed,
     mode,
     openConfirmOnPush = false,
+    autoApplySafeRemote = false,
     saveLocalSnapshot,
     updateSyncMetadata,
     onOutboxChanged,
@@ -985,10 +1170,10 @@ export async function executeSafeSyncCycle(params: {
       });
 
       // Proteção para envelopes legados sem assinatura SHA-256 original:
-      // Nunca gravar automaticamente por cima nem tratar hash calculado localmente como prova criptográfica original.
-      if (!remote.parsed.hasIntegrityHash && comparison !== 'remote_ahead') {
+      // Nunca gravar automaticamente por cima nem auto-aplicar sem validação explícita do usuário.
+      if (!remote.parsed.hasIntegrityHash && (comparison !== 'remote_ahead' || autoApplySafeRemote)) {
         const legacyReason =
-          'O backup remoto no Google Drive usa formato legado sem assinatura SHA-256 original. A gravação automática foi bloqueada; valide os dados e conclua a migração segura manualmente.';
+          'O backup remoto no Google Drive usa formato legado sem assinatura SHA-256 original. A operação automática foi bloqueada; valide os dados e conclua a migração segura manualmente.';
         if (currentOutboxItem) {
           await transitionOutboxStatusInDB(currentOutboxItem.id, 'conflict', {
             failureReason: legacyReason,
@@ -1150,6 +1335,7 @@ export async function executeSafeSyncCycle(params: {
           fileName: remote.meta.name || workingMetadata.fileName || OFFICIAL_BACKUP_FILENAME,
           resetChangeId: remote.parsed.operation.changeId,
           localVersion: commitRes.localVersion,
+          appliedState: normalizedResetState,
         };
       }
 
@@ -1195,6 +1381,64 @@ export async function executeSafeSyncCycle(params: {
         if (localEmpty && !remoteEmpty) {
           // Navegador novo ou estado vazio acidental: NUNCA sobrescreve o Google Drive.
           if (!isLocalIntentionalReset || !currentOutboxItem) {
+            if (autoApplySafeRemote && !hasActiveLocalOutbox && remote.parsed.hasIntegrityHash) {
+              const normalizedRemoteState = normalizeLoadedState(remote.parsed.state);
+              const commitRes = await commitLocalStateTransaction({
+                state: normalizedRemoteState,
+                unknownFields: remote.parsed.unknownFields,
+                localHash: remote.parsed.sha256,
+                tabId,
+                expectedLocalVersion: idbSnapshot.versionMeta?.version,
+                outboxDraft: null,
+              });
+              if (!commitRes.ok) {
+                return {
+                  status: 'blocked_local_persistence',
+                  message:
+                    'Falha ao aplicar a restauração automática no IndexedDB local; dados locais anteriores preservados.',
+                };
+              }
+              if (activeOutbox.length > 0) {
+                await clearOutboxItemsByIdsInDB(activeOutbox.map((i) => i.id));
+                onOutboxChanged?.(await listOutboxItemsFromDB());
+              }
+              onReloadFromDisk?.(
+                normalizedRemoteState,
+                remote.parsed.unknownFields,
+                commitRes.localVersion
+              );
+              const confirmedAt = new Date().toISOString();
+              applyMetadataUpdate({
+                fileId,
+                fileName: remote.meta.name || workingMetadata.fileName || OFFICIAL_BACKUP_FILENAME,
+                lastSyncedHash: remote.parsed.sha256,
+                lastSyncedRevision: remote.parsed.revision,
+                lastSyncedAt: confirmedAt,
+                lastSyncedHeadRevisionId: remoteHeadRevisionId,
+                lastSyncedServerVersion: remoteServerVersion,
+                lastConfirmedAt: confirmedAt,
+                lastRemoteHash: remote.parsed.sha256,
+                lastRemoteRevision: remote.parsed.revision,
+                lastRemoteUpdatedAt: remoteUpdatedAt,
+                lastRemoteHeadRevisionId: remoteHeadRevisionId,
+                lastRemoteServerVersion: remoteServerVersion,
+                ...remoteResetPatch,
+                lastError: null,
+              });
+              return {
+                status: 'auto_restored',
+                confirmedSha256: remote.parsed.sha256,
+                confirmedRevision: remote.parsed.revision,
+                confirmedHeadRevisionId: remoteHeadRevisionId,
+                confirmedServerVersion: remoteServerVersion,
+                confirmedAt,
+                remoteUpdatedAt,
+                fileName: remote.meta.name || workingMetadata.fileName || OFFICIAL_BACKUP_FILENAME,
+                localVersion: commitRes.localVersion,
+                hadLocalProgressReplaced: false,
+                appliedState: normalizedRemoteState,
+              };
+            }
             return {
               status: 'remote_ahead',
               fileId,
@@ -1420,6 +1664,101 @@ export async function executeSafeSyncCycle(params: {
               lastSyncedRevision: workingMetadata.lastSyncedRevision,
               remoteIntentionalReset: remoteResetRecord,
             },
+          };
+        }
+
+        // Nunca sobrescrever estado local não vazio com remoto vazio sem intentional_reset validado
+        if (remoteEmpty && !localEmpty && !remote.parsed.operation) {
+          const emptyRemoteReason =
+            'O backup remoto no Google Drive está vazio sem operação intentional_reset validada. Restauração automática bloqueada para preservar o progresso deste computador.';
+          return {
+            status: 'conflict',
+            message: emptyRemoteReason,
+            context: {
+              status: 'conflict',
+              fileId,
+              fileName: remote.meta.name || workingMetadata.fileName,
+              localHash: effectiveHash,
+              remoteHash: remote.parsed.sha256,
+              remoteRevision: remote.parsed.revision,
+              remoteUpdatedAt,
+              remoteHeadRevisionId,
+              remoteServerVersion,
+              remoteState: remote.parsed.state,
+              remoteUnknownFields: remote.parsed.unknownFields,
+              lastSyncedHash: workingMetadata.lastSyncedHash,
+              lastSyncedRevision: workingMetadata.lastSyncedRevision,
+              remoteIntentionalReset: remoteResetRecord,
+              conflictReason: emptyRemoteReason,
+            },
+          };
+        }
+
+        if (autoApplySafeRemote && remote.parsed.hasIntegrityHash) {
+          if (!localEmpty) {
+            await persistSafetySnapshot('pre_restore', effectiveState, effectiveHash);
+          }
+
+          const normalizedRemoteState = normalizeLoadedState(remote.parsed.state);
+          const commitRes = await commitLocalStateTransaction({
+            state: normalizedRemoteState,
+            unknownFields: remote.parsed.unknownFields,
+            localHash: remote.parsed.sha256,
+            tabId,
+            expectedLocalVersion: idbSnapshot.versionMeta?.version,
+            outboxDraft: null,
+          });
+
+          if (!commitRes.ok) {
+            return {
+              status: 'blocked_local_persistence',
+              message:
+                'Falha ao aplicar a restauração automática no IndexedDB local; dados locais anteriores preservados.',
+            };
+          }
+
+          if (activeOutbox.length > 0) {
+            await clearOutboxItemsByIdsInDB(activeOutbox.map((i) => i.id));
+            onOutboxChanged?.(await listOutboxItemsFromDB());
+          }
+
+          onReloadFromDisk?.(
+            normalizedRemoteState,
+            remote.parsed.unknownFields,
+            commitRes.localVersion
+          );
+
+          const confirmedAt = new Date().toISOString();
+          applyMetadataUpdate({
+            fileId,
+            fileName: remote.meta.name || workingMetadata.fileName || OFFICIAL_BACKUP_FILENAME,
+            lastSyncedHash: remote.parsed.sha256,
+            lastSyncedRevision: remote.parsed.revision,
+            lastSyncedAt: confirmedAt,
+            lastSyncedHeadRevisionId: remoteHeadRevisionId,
+            lastSyncedServerVersion: remoteServerVersion,
+            lastConfirmedAt: confirmedAt,
+            lastRemoteHash: remote.parsed.sha256,
+            lastRemoteRevision: remote.parsed.revision,
+            lastRemoteUpdatedAt: remoteUpdatedAt,
+            lastRemoteHeadRevisionId: remoteHeadRevisionId,
+            lastRemoteServerVersion: remoteServerVersion,
+            ...remoteResetPatch,
+            lastError: null,
+          });
+
+          return {
+            status: 'auto_restored',
+            confirmedSha256: remote.parsed.sha256,
+            confirmedRevision: remote.parsed.revision,
+            confirmedHeadRevisionId: remoteHeadRevisionId,
+            confirmedServerVersion: remoteServerVersion,
+            confirmedAt,
+            remoteUpdatedAt,
+            fileName: remote.meta.name || workingMetadata.fileName || OFFICIAL_BACKUP_FILENAME,
+            localVersion: commitRes.localVersion,
+            hadLocalProgressReplaced: !localEmpty,
+            appliedState: normalizedRemoteState,
           };
         }
 

@@ -155,15 +155,17 @@ export function DriveSyncPanel({
       : 'Desconectado';
 
   const situationMeta: Record<DriveSyncSituation, { label: string; tone: string }> = {
-    sincronizado: { label: 'Sincronizado (confirmado via GET)', tone: 'text-[var(--color-success)]' },
+    sincronizado: { label: 'Sincronizado', tone: 'text-[var(--color-success)]' },
     pendente: { label: 'Pendente de envio', tone: 'text-[var(--color-warning)]' },
-    verificando: { label: 'Verificando / enviando…', tone: 'text-[var(--color-primary)]' },
-    offline: { label: 'Offline (fila salva no IndexedDB)', tone: 'text-[var(--color-warning)]' },
-    conflito: { label: 'Conflito aguardando escolha', tone: 'text-[var(--color-error)]' },
-    bloqueado_conta: { label: 'Bloqueado (conta divergente / não verificada)', tone: 'text-[var(--color-error)]' },
-    bloqueado_concorrencia: { label: 'Suspenso (trava/persistência local)', tone: 'text-[var(--color-error)]' },
-    nao_vinculado: { label: 'Arquivo não vinculado', tone: 'text-[var(--color-text-secondary)]' },
-    desconectado: { label: 'Desconectado', tone: 'text-[var(--color-text-secondary)]' },
+    verificando: { label: 'Sincronizando', tone: 'text-[var(--color-primary)]' },
+    recuperando: { label: 'Recuperando dados', tone: 'text-[var(--color-warning)]' },
+    offline: { label: 'Aguardando conexão (fila salva no IndexedDB)', tone: 'text-[var(--color-warning)]' },
+    conflito: { label: 'Atenção necessária (conflito)', tone: 'text-[var(--color-error)]' },
+    bloqueado_conta: { label: 'Atenção necessária (conta divergente)', tone: 'text-[var(--color-error)]' },
+    bloqueado_concorrencia: { label: 'Atenção necessária (trava/persistência local)', tone: 'text-[var(--color-error)]' },
+    nao_vinculado: { label: 'Conectado (vincule o arquivo oficial)', tone: 'text-[var(--color-primary)]' },
+    desconectado: { label: 'Aguardando conexão', tone: 'text-[var(--color-text-secondary)]' },
+    erro: { label: 'Atenção necessária', tone: 'text-[var(--color-error)]' },
   };
   const currentSituation = situationMeta[syncSituation];
 

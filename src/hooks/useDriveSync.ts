@@ -27,11 +27,8 @@ import {
 import {
   AUTO_SYNC_DEBOUNCE_MS,
   AUTOSAVE_INTERVAL_MS,
-  classifySyncState,
   computeMeaningfulChangeKey,
-  computeProgressHash,
   isMeaningfullyEmptyProgress,
-  isResetChangeIdAcknowledged,
   OFFICIAL_BACKUP_FILENAME,
   recordAcknowledgedReset,
   validateAccountBinding,
@@ -43,15 +40,28 @@ import {
 } from '../utils/indexedDbStorage';
 import { useOnlineStatus } from '../utils/pwa';
 import {
+  BACKGROUND_POLL_MIN_INTERVAL_MS,
+  classifySyncError,
+  computeAutoRetryDelayMs,
   executeConfirmedManualPush,
   executeSafeConflictResolution,
   executeSafeSyncCycle,
   inspectRemoteSnapshot,
+  MAX_AUTO_SYNC_RETRIES,
+  resolveStartupAuthPhase,
+  StartupAuthPhase,
+  SyncCycleResult,
+  VISIBILITY_SYNC_COOLDOWN_MS,
 } from '../utils/syncEngine';
 import { canGuaranteeCrossTabMutex } from '../utils/tabCoordinator';
 
 export type DriveModalState =
   | null
+  | {
+      kind: 'auth_prompt';
+      mode: 'first_access' | 'reconnect';
+      email?: string | null;
+    }
   | {
       kind: 'link_or_create';
       foundFiles: DriveFileSummary[];
@@ -160,6 +170,8 @@ export function useDriveSync({
     email: string | null;
     displayName: string | null;
   } | null>(null);
+  const [isAuthInitialized, setIsAuthInitialized] = useState<boolean>(false);
+  const [authPromptDismissed, setAuthPromptDismissed] = useState<boolean>(false);
   const [sessionIdentity, setSessionIdentity] = useState<GoogleSessionIdentity | null>(null);
   const [isConnected, setIsConnected] = useState<boolean>(() => Boolean(getInMemoryAccessToken()));
   const [needsReconnect, setNeedsReconnect] = useState<boolean>(false);
@@ -175,6 +187,8 @@ export function useDriveSync({
   const [modalState, setModalState] = useState<DriveModalState>(null);
   const [nextDebounceSyncAt, setNextDebounceSyncAt] = useState<number | null>(null);
   const [nextPeriodicSyncAt, setNextPeriodicSyncAt] = useState<number | null>(null);
+  const [recoveryAttemptCount, setRecoveryAttemptCount] = useState<number>(0);
+  const [nextRetryAt, setNextRetryAt] = useState<number | null>(null);
   const [autosaveCycle, setAutosaveCycle] = useState<number>(0);
   const [nowMs, setNowMs] = useState<number>(() => Date.now());
   const isOnline = useOnlineStatus();
@@ -193,6 +207,12 @@ export function useDriveSync({
   const appOpenCheckedRef = useRef<string | null>(null);
   const lastMeaningfulKeyRef = useRef<string | null>(null);
   const wasOnlineRef = useRef<boolean>(isOnline);
+  const authPromptDismissedRef = useRef<boolean>(authPromptDismissed);
+  const recoveryAttemptCountRef = useRef<number>(recoveryAttemptCount);
+  const retryTimerRef = useRef<number | null>(null);
+  const fifoDrainTimerRef = useRef<number | null>(null);
+  const lastSyncCompletedAtRef = useRef<number>(0);
+  const isConnectedRef = useRef<boolean>(isConnected);
 
   stateRef.current = state;
   localHashRef.current = localHash;
@@ -204,6 +224,30 @@ export function useDriveSync({
   isBusyRef.current = isBusy;
   isOnlineRef.current = isOnline;
   modalRef.current = modalState;
+  authPromptDismissedRef.current = authPromptDismissed;
+  recoveryAttemptCountRef.current = recoveryAttemptCount;
+  isConnectedRef.current = isConnected;
+
+  const clearScheduledRetries = useCallback(() => {
+    if (retryTimerRef.current !== null) {
+      window.clearTimeout(retryTimerRef.current);
+      retryTimerRef.current = null;
+    }
+    if (fifoDrainTimerRef.current !== null) {
+      window.clearTimeout(fifoDrainTimerRef.current);
+      fifoDrainTimerRef.current = null;
+    }
+    recoveryAttemptCountRef.current = 0;
+    setRecoveryAttemptCount(0);
+    setNextRetryAt(null);
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      if (retryTimerRef.current !== null) window.clearTimeout(retryTimerRef.current);
+      if (fifoDrainTimerRef.current !== null) window.clearTimeout(fifoDrainTimerRef.current);
+    };
+  }, []);
 
   const pendingResetKey = useMemo(() => {
     const resetItem = outboxItems.find((item) => item.operationType === 'intentional_reset');
@@ -214,6 +258,43 @@ export function useDriveSync({
     () => `${computeMeaningfulChangeKey(state)}::${pendingResetKey}`,
     [pendingResetKey, state]
   );
+
+  const startupAuthPhase: StartupAuthPhase = useMemo(
+    () =>
+      resolveStartupAuthPhase({
+        isHydrated,
+        isAuthInitialized,
+        isConnected,
+        needsReconnect,
+        hasBoundFile: Boolean(syncMetadata.fileId),
+        authDismissed: authPromptDismissed,
+        isOnline,
+      }),
+    [
+      authPromptDismissed,
+      isAuthInitialized,
+      isConnected,
+      isHydrated,
+      isOnline,
+      needsReconnect,
+      syncMetadata.fileId,
+    ]
+  );
+
+  // Não abre modal automático de login na inicialização; o botão "Conectar com Google" fica visível ao lado do ícone de backup
+  useEffect(() => {
+    if (isConnected && modalRef.current?.kind === 'auth_prompt') {
+      setModalState(null);
+    }
+  }, [isConnected]);
+
+  const dismissAuthPrompt = useCallback(() => {
+    authPromptDismissedRef.current = true;
+    setAuthPromptDismissed(true);
+    if (modalRef.current?.kind === 'auth_prompt') {
+      setModalState(null);
+    }
+  }, []);
 
   // Verifica continuamente incompatibilidade de conta quando conectado + arquivo vinculado
   useEffect(() => {
@@ -241,6 +322,7 @@ export function useDriveSync({
         setGoogleUser({ email: user.email, displayName: user.displayName });
         setIsConnected(true);
         setNeedsReconnect(false);
+        setIsAuthInitialized(true);
         try {
           const identity = await resolveGoogleSessionIdentity(user, token);
           setSessionIdentity(identity);
@@ -249,6 +331,7 @@ export function useDriveSync({
         }
       },
       (user) => {
+        setIsAuthInitialized(true);
         if (user) {
           setGoogleUser({ email: user.email, displayName: user.displayName });
           setSessionIdentity(null);
@@ -260,6 +343,9 @@ export function useDriveSync({
           setIsConnected(false);
           setNeedsReconnect(false);
         }
+      },
+      () => {
+        setIsAuthInitialized(true);
       }
     );
     return unsubscribe;
@@ -267,64 +353,38 @@ export function useDriveSync({
 
   const handleDriveError = useCallback(
     (err: unknown, fallbackMessage: string) => {
-      if (err instanceof SnapshotPersistenceError) {
-        updateSyncMetadata({ lastError: err.message });
-        setStatusFeedback({ ok: false, text: err.message });
-        return;
-      }
-      if (err instanceof DriveClientError) {
-        if (err.code === 'CANCELLED') {
-          setStatusFeedback({ ok: false, text: 'Operação cancelada pelo usuário.' });
-          return;
+      const classified = classifySyncError(err);
+      if (classified.category === 'cancelled') {
+        authPromptDismissedRef.current = true;
+        setAuthPromptDismissed(true);
+        if (modalRef.current?.kind === 'auth_prompt') {
+          setModalState(null);
         }
-        if (err.code === 'AUTH_EXPIRED') {
-          setIsConnected(false);
-          setSessionIdentity(null);
-          setNeedsReconnect(true);
-        }
-        updateSyncMetadata({ lastError: err.message });
-        setStatusFeedback({ ok: false, text: err.message });
-        return;
+        setStatusFeedback({ ok: false, text: 'Autenticação cancelada. Você pode continuar estudando no modo local.' });
+        return classified;
       }
-      const msg = err instanceof Error ? err.message : fallbackMessage;
+      if (classified.requiresReconnect) {
+        clearScheduledRetries();
+        appOpenCheckedRef.current = null;
+        setIsConnected(false);
+        setSessionIdentity(null);
+        setNeedsReconnect(true);
+      }
+      const msg = classified.message || fallbackMessage;
       updateSyncMetadata({ lastError: msg });
       setStatusFeedback({ ok: false, text: msg });
+      return classified;
     },
-    [updateSyncMetadata]
+    [clearScheduledRetries, updateSyncMetadata]
   );
 
-  const runSyncCycleWithUI = useCallback(
-    async (
-      mode: 'auto' | 'manual',
-      options?: { silentIfInSync?: boolean; openConfirmOnPush?: boolean }
-    ) => {
-      const token = getInMemoryAccessToken();
-      const fileId = syncMetaRef.current.fileId;
-      if (!token || !fileId) return null;
-
-      const result = await executeSafeSyncCycle({
-        transport: googleDriveTransport,
-        token,
-        tabId,
-        session: sessionIdentityRef.current,
-        metadata: syncMetaRef.current,
-        localState: stateRef.current,
-        localUnknownFields: unknownRef.current,
-        localHash: localHashRef.current,
-        localPersistenceConfirmed: localPersistenceRef.current,
-        mode,
-        openConfirmOnPush: options?.openConfirmOnPush,
-        saveLocalSnapshot,
-        updateSyncMetadata,
-        onOutboxChanged: () => {
-          void refreshOutboxFromDB();
-        },
-        onReloadFromDisk: () => {
-          void reloadStateFromIndexedDB();
-        },
-      });
-
+  const applySyncCycleResult = useCallback(
+    (
+      result: SyncCycleResult,
+      options?: { silentIfInSync?: boolean }
+    ): SyncCycleResult => {
       if (result.status === 'blocked_concurrency') {
+        clearScheduledRetries();
         setConcurrencyBlockedReason(result.reason);
         updateSyncMetadata({ lastError: result.reason });
         setStatusFeedback({ ok: false, text: result.reason });
@@ -332,12 +392,14 @@ export function useDriveSync({
       }
 
       if (result.status === 'blocked_local_persistence') {
+        clearScheduledRetries();
         updateSyncMetadata({ lastError: result.message });
         setStatusFeedback({ ok: false, text: result.message });
         return result;
       }
 
       if (result.status === 'blocked_account') {
+        clearScheduledRetries();
         setAccountBlockedReason(result.message);
         updateSyncMetadata({ lastError: result.message });
         setStatusFeedback({ ok: false, text: result.message });
@@ -349,22 +411,45 @@ export function useDriveSync({
       }
 
       if (result.status === 'in_sync' || result.status === 'recovered_in_sync') {
+        clearScheduledRetries();
+        lastSyncCompletedAtRef.current = Date.now();
         broadcastSyncCompleted(result.confirmedSha256, result.confirmedRevision);
         if (result.status === 'recovered_in_sync') {
           setStatusFeedback({
             ok: true,
-            text: 'Alteração pendente já estava confirmada no Google Drive após verificação GET; fila limpa sem duplicação.',
+            text: 'Alteração pendente confirmada no Google Drive via GET; fila limpa sem duplicação.',
           });
         } else if (!options?.silentIfInSync) {
           setStatusFeedback({
             ok: true,
-            text: 'Os dados deste computador já estão sincronizados com o Google Drive (confirmado via GET).',
+            text: 'Os dados deste computador já estão sincronizados com o Google Drive.',
           });
         }
         return result;
       }
 
+      if (result.status === 'auto_restored') {
+        clearScheduledRetries();
+        lastSyncCompletedAtRef.current = Date.now();
+        lastMeaningfulKeyRef.current = `${computeMeaningfulChangeKey(result.appliedState)}::`;
+        setNextDebounceSyncAt(null);
+        broadcastSyncCompleted(result.confirmedSha256, result.confirmedRevision);
+        setStatusFeedback({
+          ok: true,
+          text: result.hadLocalProgressReplaced
+            ? 'Progresso atualizado automaticamente a partir do Google Drive (snapshot anterior preservado).'
+            : 'Estudos carregados automaticamente do Google Drive.',
+        });
+        return result;
+      }
+
       if (result.status === 'applied_remote_reset') {
+        clearScheduledRetries();
+        lastSyncCompletedAtRef.current = Date.now();
+        if (result.appliedState) {
+          lastMeaningfulKeyRef.current = `${computeMeaningfulChangeKey(result.appliedState)}::`;
+        }
+        setNextDebounceSyncAt(null);
         broadcastSyncCompleted(result.confirmedSha256, result.confirmedRevision);
         setStatusFeedback({
           ok: true,
@@ -375,20 +460,25 @@ export function useDriveSync({
       }
 
       if (result.status === 'pushed_confirmed') {
+        clearScheduledRetries();
+        lastSyncCompletedAtRef.current = Date.now();
         broadcastSyncCompleted(result.confirmedSha256, result.confirmedRevision);
         const hasMoreQueued = (result.remainingOutboxCount ?? 0) > 0;
         setStatusFeedback({
           ok: true,
           text: result.isIntentionalReset
             ? hasMoreQueued
-              ? 'Reset intencional confirmado por GET posterior ao PATCH; novas alterações pós-reset permanecem na fila para o próximo ciclo.'
-              : 'Reset intencional enviado e confirmado por GET posterior ao PATCH no Google Drive.'
-            : 'Sincronização automática concluída e confirmada por GET posterior ao PATCH.',
+              ? 'Reset intencional confirmado no Drive; novas alterações pós-reset serão enviadas em seguida.'
+              : 'Reset intencional enviado e confirmado no Google Drive.'
+            : hasMoreQueued
+              ? 'Etapa sincronizada no Drive; enviando próxima pendência da fila…'
+              : 'Sincronização automática concluída e confirmada no Google Drive.',
         });
         return result;
       }
 
       if (result.status === 'needs_push_confirm') {
+        clearScheduledRetries();
         setModalState({
           kind: 'confirm_push',
           fileId: result.fileId,
@@ -400,6 +490,7 @@ export function useDriveSync({
       }
 
       if (result.status === 'remote_ahead') {
+        clearScheduledRetries();
         if (result.blockedEmptyLocalPush) {
           setStatusFeedback({
             ok: false,
@@ -430,6 +521,7 @@ export function useDriveSync({
       }
 
       if (result.status === 'conflict') {
+        clearScheduledRetries();
         setModalState({
           kind: 'conflict',
           context: result.context,
@@ -440,9 +532,49 @@ export function useDriveSync({
       }
       return result;
     },
+    [broadcastSyncCompleted, clearScheduledRetries, notify, updateSyncMetadata]
+  );
+
+  const runSyncCycleWithUI = useCallback(
+    async (
+      mode: 'auto' | 'manual',
+      options?: {
+        silentIfInSync?: boolean;
+        openConfirmOnPush?: boolean;
+        autoApplySafeRemote?: boolean;
+      }
+    ) => {
+      const token = getInMemoryAccessToken();
+      const fileId = syncMetaRef.current.fileId;
+      if (!token || !fileId) return null;
+
+      const result = await executeSafeSyncCycle({
+        transport: googleDriveTransport,
+        token,
+        tabId,
+        session: sessionIdentityRef.current,
+        metadata: syncMetaRef.current,
+        localState: stateRef.current,
+        localUnknownFields: unknownRef.current,
+        localHash: localHashRef.current,
+        localPersistenceConfirmed: localPersistenceRef.current,
+        mode,
+        openConfirmOnPush: options?.openConfirmOnPush ?? false,
+        autoApplySafeRemote: options?.autoApplySafeRemote ?? true,
+        saveLocalSnapshot,
+        updateSyncMetadata,
+        onOutboxChanged: () => {
+          void refreshOutboxFromDB();
+        },
+        onReloadFromDisk: () => {
+          void reloadStateFromIndexedDB();
+        },
+      });
+
+      return applySyncCycleResult(result, { silentIfInSync: options?.silentIfInSync });
+    },
     [
-      broadcastSyncCompleted,
-      notify,
+      applySyncCycleResult,
       refreshOutboxFromDB,
       reloadStateFromIndexedDB,
       saveLocalSnapshot,
@@ -451,13 +583,15 @@ export function useDriveSync({
     ]
   );
 
-  // Núcleo único e seguro de sincronização automática
+  const scheduleRetryRef = useRef<(reasonText?: string) => void>(() => {});
+
+  // Núcleo único e seguro de sincronização automática com backoff exponencial e drenagem FIFO
   const runSafeAutoSync = useCallback(
-    async (reason: 'open' | 'debounced' | 'periodic' | 'online' | 'visibility') => {
+    async (reason: 'open' | 'debounced' | 'periodic' | 'online' | 'visibility' | 'retry') => {
       if (
         syncLockRef.current ||
         isBusyRef.current ||
-        modalRef.current !== null ||
+        (modalRef.current !== null && modalRef.current.kind !== 'auth_prompt') ||
         !syncMetaRef.current.autoSyncEnabled ||
         !isOnlineRef.current ||
         !localPersistenceRef.current
@@ -469,18 +603,50 @@ export function useDriveSync({
       const fileId = syncMetaRef.current.fileId;
       if (!token || !fileId) return;
 
+      if (reason !== 'retry' && retryTimerRef.current !== null) {
+        window.clearTimeout(retryTimerRef.current);
+        retryTimerRef.current = null;
+      }
+      if (fifoDrainTimerRef.current !== null) {
+        window.clearTimeout(fifoDrainTimerRef.current);
+        fifoDrainTimerRef.current = null;
+      }
+
       syncLockRef.current = true;
       setIsBusy(true);
       setBusyLabel(
         reason === 'open'
-          ? 'Verificando arquivo oficial no Google Drive...'
-          : 'Sincronizando com segurança (leitura, trava e confirmação pós-PATCH)...'
+          ? 'Verificando e sincronizando estudos no Google Drive...'
+          : reason === 'retry'
+            ? 'Recuperando sincronização automática com segurança...'
+            : 'Sincronizando alterações automaticamente com o Google Drive...'
       );
 
+      let shouldDrainNextFifo = false;
       try {
-        await runSyncCycleWithUI('auto', { silentIfInSync: true });
+        const result = await runSyncCycleWithUI('auto', {
+          silentIfInSync: true,
+          openConfirmOnPush: false,
+          autoApplySafeRemote: true,
+        });
+        if (result?.status === 'skipped_busy') {
+          scheduleRetryRef.current('Outra aba está sincronizando no momento; tentando novamente…');
+        } else if (
+          result?.status === 'pushed_confirmed' &&
+          (result.remainingOutboxCount ?? 0) > 0
+        ) {
+          shouldDrainNextFifo = true;
+        }
       } catch (err) {
-        handleDriveError(err, 'Falha na sincronização automática com o Google Drive.');
+        const classified = handleDriveError(
+          err,
+          'Falha na sincronização automática com o Google Drive.'
+        );
+        if (classified.transient && !classified.requiresReconnect && isOnlineRef.current) {
+          scheduleRetryRef.current(classified.message);
+        } else {
+          clearScheduledRetries();
+        }
       } finally {
         syncLockRef.current = false;
         setIsBusy(false);
@@ -489,12 +655,50 @@ export function useDriveSync({
         if (hasPendingRef.current) {
           setAutosaveCycle((c) => c + 1);
         }
+        if (shouldDrainNextFifo) {
+          fifoDrainTimerRef.current = window.setTimeout(() => {
+            fifoDrainTimerRef.current = null;
+            void runSafeAutoSync('retry');
+          }, 450);
+        }
       }
     },
-    [handleDriveError, runSyncCycleWithUI]
+    [clearScheduledRetries, handleDriveError, runSyncCycleWithUI]
   );
 
-  // Trigger 1 (automático): Verificação ao abrir o app / conectar sessão quando já há arquivo vinculado
+  scheduleRetryRef.current = (reasonText?: string) => {
+    if (
+      !syncMetaRef.current.autoSyncEnabled ||
+      !isOnlineRef.current ||
+      !isConnectedRef.current ||
+      !syncMetaRef.current.fileId
+    ) {
+      return;
+    }
+    const nextAttempt = recoveryAttemptCountRef.current + 1;
+    if (nextAttempt > MAX_AUTO_SYNC_RETRIES) {
+      setNextRetryAt(null);
+      updateSyncMetadata({
+        lastError:
+          reasonText ??
+          'Não foi possível concluir a sincronização automática após novas tentativas. Suas alterações seguem protegidas na fila local.',
+      });
+      return;
+    }
+    if (retryTimerRef.current !== null) {
+      window.clearTimeout(retryTimerRef.current);
+    }
+    const delayMs = computeAutoRetryDelayMs(nextAttempt);
+    recoveryAttemptCountRef.current = nextAttempt;
+    setRecoveryAttemptCount(nextAttempt);
+    setNextRetryAt(Date.now() + delayMs);
+    retryTimerRef.current = window.setTimeout(() => {
+      retryTimerRef.current = null;
+      void runSafeAutoSync('retry');
+    }, delayMs);
+  };
+
+  // Trigger 1 (automático): Verificação e restauração/envio seguro ao abrir o app ou reconectar
   useEffect(() => {
     const fileId = syncMetadata.fileId;
     if (
@@ -526,6 +730,7 @@ export function useDriveSync({
     void runSyncCycleWithUI('manual', {
       silentIfInSync: true,
       openConfirmOnPush: false,
+      autoApplySafeRemote: true,
     })
       .catch((err) => {
         handleDriveError(err, 'Não foi possível verificar o backup ao abrir o PetroLab.');
@@ -600,14 +805,13 @@ export function useDriveSync({
     syncMetadata.fileId,
   ]);
 
-  // Trigger 3 (automático periódico): Garantia a cada 3 minutos para pendências restantes
+  // Trigger 3 (automático periódico a cada 3 minutos): envia pendências E consulta novidades remotas entre navegadores
   useEffect(() => {
     if (
       !localPersistenceConfirmed ||
       !isConnected ||
       !syncMetadata.fileId ||
       !syncMetadata.autoSyncEnabled ||
-      !hasPendingChanges ||
       !isOnline ||
       Boolean(accountBlockedReason) ||
       Boolean(concurrencyBlockedReason)
@@ -620,7 +824,15 @@ export function useDriveSync({
     setNextPeriodicSyncAt(target);
 
     const timeoutId = window.setTimeout(() => {
-      void runSafeAutoSync('periodic');
+      const elapsedSinceLast = Date.now() - lastSyncCompletedAtRef.current;
+      if (
+        hasPendingRef.current ||
+        (document.visibilityState === 'visible' && elapsedSinceLast >= BACKGROUND_POLL_MIN_INTERVAL_MS)
+      ) {
+        void runSafeAutoSync('periodic');
+      } else {
+        setAutosaveCycle((c) => c + 1);
+      }
     }, AUTOSAVE_INTERVAL_MS);
 
     return () => window.clearTimeout(timeoutId);
@@ -628,7 +840,6 @@ export function useDriveSync({
     accountBlockedReason,
     autosaveCycle,
     concurrencyBlockedReason,
-    hasPendingChanges,
     isConnected,
     isOnline,
     localPersistenceConfirmed,
@@ -641,6 +852,14 @@ export function useDriveSync({
   useEffect(() => {
     const wasOnline = wasOnlineRef.current;
     wasOnlineRef.current = isOnline;
+    if (!isOnline) {
+      if (retryTimerRef.current !== null) {
+        window.clearTimeout(retryTimerRef.current);
+        retryTimerRef.current = null;
+      }
+      setNextRetryAt(null);
+      return;
+    }
     if (
       !wasOnline &&
       isOnline &&
@@ -650,11 +869,11 @@ export function useDriveSync({
       syncMetadata.fileId &&
       syncMetadata.autoSyncEnabled
     ) {
-      if (hasPendingRef.current) {
-        void runSafeAutoSync('online');
-      }
+      clearScheduledRetries();
+      void runSafeAutoSync('online');
     }
   }, [
+    clearScheduledRetries,
     isConnected,
     isHydrated,
     isOnline,
@@ -666,11 +885,12 @@ export function useDriveSync({
 
   // Contador regressivo para UI
   const nextAutoSyncAt = useMemo(() => {
+    if (nextRetryAt) return nextRetryAt;
     if (nextDebounceSyncAt && nextPeriodicSyncAt) {
       return Math.min(nextDebounceSyncAt, nextPeriodicSyncAt);
     }
     return nextDebounceSyncAt ?? nextPeriodicSyncAt;
-  }, [nextDebounceSyncAt, nextPeriodicSyncAt]);
+  }, [nextDebounceSyncAt, nextPeriodicSyncAt, nextRetryAt]);
 
   useEffect(() => {
     if (!nextAutoSyncAt) return;
@@ -683,11 +903,21 @@ export function useDriveSync({
     return () => window.clearInterval(interval);
   }, [nextAutoSyncAt]);
 
-  // Trigger 5 (seguro ao ocultar aba): executa ciclo completo; nunca descarta fila em caso de fechamento
+  // Trigger 5 (ao ocultar ou retornar à aba): flush seguro ao ocultar e revalidação automática ao retornar (com cooldown)
   useEffect(() => {
     const onVisibilityChange = () => {
-      if (document.visibilityState === 'hidden' && hasPendingRef.current) {
-        void runSafeAutoSync('visibility');
+      if (document.visibilityState === 'hidden') {
+        if (hasPendingRef.current) {
+          void runSafeAutoSync('visibility');
+        }
+        return;
+      }
+
+      if (document.visibilityState === 'visible') {
+        const elapsedSinceLast = Date.now() - lastSyncCompletedAtRef.current;
+        if (hasPendingRef.current || elapsedSinceLast >= VISIBILITY_SYNC_COOLDOWN_MS) {
+          void runSafeAutoSync('visibility');
+        }
       }
     };
 
@@ -697,17 +927,124 @@ export function useDriveSync({
     };
   }, [runSafeAutoSync]);
 
+  const bindSpecificFile = useCallback(
+    async (file: DriveFileSummary, options?: { autoMode?: boolean }) => {
+      if (syncLockRef.current) return;
+      const token = getInMemoryAccessToken();
+      const identity = sessionIdentityRef.current;
+      if (!token) return;
+      if (!isIdentityProven(identity)) {
+        setStatusFeedback({
+          ok: false,
+          text: 'Não foi possível comprovar a identidade Google da sessão atual. Reconecte antes de vincular.',
+        });
+        return;
+      }
+
+      const autoMode = options?.autoMode ?? true;
+      setModalState(null);
+      syncLockRef.current = true;
+      setIsBusy(true);
+      setBusyLabel(`Validando e vinculando ${file.name}...`);
+      let shouldDrainNextFifo = false;
+      try {
+        const remote = await inspectRemoteSnapshot(googleDriveTransport, token, file.id);
+
+        const nextMeta: DriveSyncMetadata = {
+          ...syncMetaRef.current,
+          fileId: remote.meta.id || file.id,
+          fileName: remote.meta.name || file.name || OFFICIAL_BACKUP_FILENAME,
+          boundAccountUid: identity.firebaseUid,
+          boundGoogleAccountId: identity.googleAccountId,
+          boundDrivePermissionId: identity.drivePermissionId,
+          boundAccountEmail: identity.email,
+          boundProjectId: identity.projectId,
+          lastRemoteHash: remote.parsed.sha256,
+          lastRemoteRevision: remote.parsed.revision,
+          lastRemoteUpdatedAt: remote.parsed.updatedAt ?? remote.meta.modifiedTime ?? null,
+          lastRemoteHeadRevisionId: remote.meta.headRevisionId ?? null,
+          lastRemoteServerVersion: remote.meta.version ?? null,
+          lastError: null,
+        };
+        updateSyncMetadata(nextMeta);
+        syncMetaRef.current = nextMeta;
+        setAccountBlockedReason(null);
+
+        const result = await executeSafeSyncCycle({
+          transport: googleDriveTransport,
+          token,
+          tabId,
+          session: identity,
+          metadata: nextMeta,
+          localState: stateRef.current,
+          localUnknownFields: unknownRef.current,
+          localHash: localHashRef.current,
+          localPersistenceConfirmed: localPersistenceRef.current,
+          mode: autoMode ? 'auto' : 'manual',
+          openConfirmOnPush: false,
+          autoApplySafeRemote: true,
+          saveLocalSnapshot,
+          updateSyncMetadata,
+          onOutboxChanged: () => {
+            void refreshOutboxFromDB();
+          },
+          onReloadFromDisk: () => {
+            void reloadStateFromIndexedDB();
+          },
+        });
+
+        applySyncCycleResult(result, { silentIfInSync: false });
+        if (result.status === 'pushed_confirmed' && (result.remainingOutboxCount ?? 0) > 0) {
+          shouldDrainNextFifo = true;
+        }
+        appOpenCheckedRef.current = `${nextMeta.fileId}:${identity.firebaseUid}:${identity.drivePermissionId ?? ''}:${token.slice(-10)}`;
+      } catch (err) {
+        handleDriveError(err, 'Não foi possível ler ou validar o arquivo selecionado.');
+      } finally {
+        syncLockRef.current = false;
+        setIsBusy(false);
+        setBusyLabel(null);
+        if (shouldDrainNextFifo) {
+          fifoDrainTimerRef.current = window.setTimeout(() => {
+            fifoDrainTimerRef.current = null;
+            void runSafeAutoSync('retry');
+          }, 450);
+        }
+      }
+    },
+    [
+      applySyncCycleResult,
+      handleDriveError,
+      refreshOutboxFromDB,
+      reloadStateFromIndexedDB,
+      runSafeAutoSync,
+      saveLocalSnapshot,
+      tabId,
+      updateSyncMetadata,
+    ]
+  );
+
   const connectGoogle = useCallback(async () => {
     setIsBusy(true);
     setBusyLabel('Conectando conta Google e validando identidade...');
     setStatusFeedback(null);
+    let autoBindCandidate: DriveFileSummary | null = null;
     try {
       const { user, accessToken, identity } = await googleSignIn();
+      authPromptDismissedRef.current = false;
+      setAuthPromptDismissed(false);
       setGoogleUser({ email: user.email, displayName: user.displayName });
       setSessionIdentity(identity);
+      sessionIdentityRef.current = identity;
       setIsConnected(true);
       setNeedsReconnect(false);
+      setIsAuthInitialized(true);
+      clearScheduledRetries();
       updateSyncMetadata({ lastError: null });
+
+      if (modalRef.current?.kind === 'auth_prompt') {
+        setModalState(null);
+      }
 
       if (!isIdentityProven(identity)) {
         const msg =
@@ -733,18 +1070,25 @@ export function useDriveSync({
           notify('Troca de conta detectada: envio automático bloqueado.');
           return;
         }
+        // Limpa marcador de checagem inicial para garantir verificação imediata na reconexão
+        appOpenCheckedRef.current = null;
       }
 
       setStatusFeedback({
         ok: true,
-        text: `Conta Google conectada e verificada (${identity.email ?? user.email ?? 'usuário autenticado'}).`,
+        text: `Conta Google conectada (${identity.email ?? user.email ?? 'usuário autenticado'}).`,
       });
-      notify('Conta Google conectada e verificada.');
 
       if (!currentMeta.fileId) {
         setBusyLabel('Procurando PETROLAB_NIVELAMENTO_BACKUP.json no Google Drive...');
         const foundFiles = await findOfficialBackupFiles(accessToken);
-        setModalState({ kind: 'link_or_create', foundFiles });
+        if (foundFiles.length === 1) {
+          // Vinculação e restauração/sincronização automática quando há exatamente 1 arquivo oficial
+          autoBindCandidate = foundFiles[0];
+        } else {
+          // 0 ou múltiplos arquivos exigem decisão explícita para evitar duplicatas ou escolha errada
+          setModalState({ kind: 'link_or_create', foundFiles });
+        }
       }
     } catch (err) {
       handleDriveError(err, 'Não foi possível conectar com o Google.');
@@ -752,13 +1096,20 @@ export function useDriveSync({
       setIsBusy(false);
       setBusyLabel(null);
     }
-  }, [handleDriveError, notify, outboxItems, updateSyncMetadata]);
+
+    if (autoBindCandidate) {
+      await bindSpecificFile(autoBindCandidate, { autoMode: true });
+    }
+  }, [bindSpecificFile, clearScheduledRetries, handleDriveError, notify, updateSyncMetadata]);
 
   const disconnectGoogle = useCallback(async () => {
     setIsBusy(true);
     setBusyLabel('Desconectando conta Google...');
+    clearScheduledRetries();
     try {
       await googleSignOut();
+      authPromptDismissedRef.current = true;
+      setAuthPromptDismissed(true);
       setGoogleUser(null);
       setSessionIdentity(null);
       setIsConnected(false);
@@ -767,6 +1118,9 @@ export function useDriveSync({
       appOpenCheckedRef.current = null;
       setNextDebounceSyncAt(null);
       setNextPeriodicSyncAt(null);
+      if (modalRef.current?.kind === 'auth_prompt') {
+        setModalState(null);
+      }
       setStatusFeedback({
         ok: true,
         text: 'Conta Google desconectada. Seus dados locais e a fila de sincronização permanecem preservados no IndexedDB.',
@@ -778,7 +1132,7 @@ export function useDriveSync({
       setIsBusy(false);
       setBusyLabel(null);
     }
-  }, [handleDriveError, notify]);
+  }, [clearScheduledRetries, handleDriveError, notify]);
 
   const linkOfficialFile = useCallback(async () => {
     if (syncLockRef.current) return;
@@ -795,9 +1149,14 @@ export function useDriveSync({
     setIsBusy(true);
     setBusyLabel('Procurando PETROLAB_NIVELAMENTO_BACKUP.json no Google Drive...');
     setStatusFeedback(null);
+    let singleCandidate: DriveFileSummary | null = null;
     try {
       const foundFiles = await findOfficialBackupFiles(token);
-      setModalState({ kind: 'link_or_create', foundFiles });
+      if (foundFiles.length === 1 && !syncMetaRef.current.fileId) {
+        singleCandidate = foundFiles[0];
+      } else {
+        setModalState({ kind: 'link_or_create', foundFiles });
+      }
     } catch (err) {
       handleDriveError(err, 'Não foi possível consultar o Google Drive.');
     } finally {
@@ -805,198 +1164,11 @@ export function useDriveSync({
       setIsBusy(false);
       setBusyLabel(null);
     }
-  }, [handleDriveError]);
 
-  const bindSpecificFile = useCallback(
-    async (file: DriveFileSummary) => {
-      if (syncLockRef.current) return;
-      const token = getInMemoryAccessToken();
-      const identity = sessionIdentityRef.current;
-      if (!token) return;
-      if (!isIdentityProven(identity)) {
-        setStatusFeedback({
-          ok: false,
-          text: 'Não foi possível comprovar a identidade Google da sessão atual. Reconecte antes de vincular.',
-        });
-        return;
-      }
-
-      setModalState(null);
-      syncLockRef.current = true;
-      setIsBusy(true);
-      setBusyLabel(`Validando e vinculando ${file.name}...`);
-      try {
-        const remote = await inspectRemoteSnapshot(googleDriveTransport, token, file.id);
-
-        const nextMeta: DriveSyncMetadata = {
-          ...syncMetaRef.current,
-          fileId: remote.meta.id || file.id,
-          fileName: remote.meta.name || file.name || OFFICIAL_BACKUP_FILENAME,
-          boundAccountUid: identity.firebaseUid,
-          boundGoogleAccountId: identity.googleAccountId,
-          boundDrivePermissionId: identity.drivePermissionId,
-          boundAccountEmail: identity.email,
-          boundProjectId: identity.projectId,
-          lastRemoteHash: remote.parsed.sha256,
-          lastRemoteRevision: remote.parsed.revision,
-          lastRemoteUpdatedAt: remote.parsed.updatedAt ?? remote.meta.modifiedTime ?? null,
-          lastRemoteHeadRevisionId: remote.meta.headRevisionId ?? null,
-          lastRemoteServerVersion: remote.meta.version ?? null,
-          lastError: null,
-        };
-        updateSyncMetadata(nextMeta);
-        syncMetaRef.current = nextMeta;
-        setAccountBlockedReason(null);
-
-        const currentOutboxList = await listOutboxItemsFromDB();
-        const pendingReset = currentOutboxList.find(
-          (item) => item.operationType === 'intentional_reset'
-        );
-        const hasPendingLocal = currentOutboxList.length > 0;
-
-        // Executa verificação completa segura após vínculo explícito com identidade comprovada
-        const currentHash =
-          localHashRef.current || (await computeProgressHash(stateRef.current, unknownRef.current));
-        const localEmpty = isMeaningfullyEmptyProgress(stateRef.current);
-        const remoteEmpty = isMeaningfullyEmptyProgress(remote.parsed.state);
-        const remoteResetRecord: DriveResetRecord | null = remote.parsed.operation
-          ? {
-              ...remote.parsed.operation,
-              revision: remote.parsed.revision,
-            }
-          : (remote.parsed.lastConfirmedReset ?? null);
-        const isRemoteResetAcknowledged = remoteResetRecord
-          ? isResetChangeIdAcknowledged(nextMeta, remoteResetRecord.changeId)
-          : true;
-
-        const comparison = classifySyncState({
-          fileId: nextMeta.fileId,
-          localHash: currentHash,
-          localIsEmpty: localEmpty,
-          lastSyncedHash: nextMeta.lastSyncedHash,
-          lastSyncedRevision: nextMeta.lastSyncedRevision,
-          remoteHash: remote.parsed.sha256,
-          remoteRevision: remote.parsed.revision,
-          remoteIsEmpty: remoteEmpty,
-          remoteParentSha256: remote.parsed.parentSha256,
-        });
-
-        const devicePredatesRemoteReset = Boolean(
-          remoteResetRecord &&
-            !isRemoteResetAcknowledged &&
-            (nextMeta.lastSyncedHash === null ||
-              nextMeta.lastSyncedRevision < remoteResetRecord.revision)
-        );
-
-        if (comparison === 'in_sync') {
-          const nowIso = new Date().toISOString();
-          const ackPatch = remoteResetRecord
-            ? recordAcknowledgedReset(nextMeta, remoteResetRecord)
-            : {};
-          updateSyncMetadata({
-            lastSyncedHash: remote.parsed.sha256,
-            lastSyncedRevision: remote.parsed.revision,
-            lastSyncedAt: nextMeta.lastSyncedAt ?? nowIso,
-            lastSyncedHeadRevisionId: remote.meta.headRevisionId ?? null,
-            lastSyncedServerVersion: remote.meta.version ?? null,
-            lastConfirmedAt: nowIso,
-            ...ackPatch,
-          });
-          setStatusFeedback({
-            ok: true,
-            text: 'Arquivo oficial vinculado e confirmado em sincronia com o Google Drive.',
-          });
-        } else if (
-          devicePredatesRemoteReset &&
-          remoteResetRecord &&
-          !localEmpty &&
-          (hasPendingLocal || comparison === 'local_ahead' || comparison === 'conflict')
-        ) {
-          await saveLocalSnapshot('pre_restore', stateRef.current);
-          setModalState({
-            kind: 'conflict',
-            context: {
-              status: 'conflict',
-              fileId: nextMeta.fileId!,
-              fileName: nextMeta.fileName,
-              localHash: currentHash,
-              remoteHash: remote.parsed.sha256,
-              remoteRevision: remote.parsed.revision,
-              remoteUpdatedAt:
-                remote.parsed.updatedAt ?? remote.meta.modifiedTime ?? null,
-              remoteHeadRevisionId: remote.meta.headRevisionId ?? null,
-              remoteServerVersion: remote.meta.version ?? null,
-              remoteState: remote.parsed.state,
-              remoteUnknownFields: remote.parsed.unknownFields,
-              lastSyncedHash: nextMeta.lastSyncedHash,
-              lastSyncedRevision: nextMeta.lastSyncedRevision,
-              remoteIntentionalReset: remoteResetRecord,
-              conflictReason:
-                'Um reset intencional foi confirmado no Google Drive enquanto este dispositivo possui progresso local. Escolha se deseja aplicar o reset remoto (preservando snapshot local) ou manter os dados deste computador.',
-            },
-          });
-        } else if (
-          comparison === 'local_ahead' &&
-          (!(localEmpty && !remoteEmpty) ||
-            Boolean(pendingReset && pendingReset.baseHash === remote.parsed.sha256))
-        ) {
-          const nextRevision =
-            Math.max(nextMeta.lastSyncedRevision, remote.parsed.revision) + 1;
-          setModalState({
-            kind: 'confirm_push',
-            fileId: nextMeta.fileId!,
-            fileName: nextMeta.fileName,
-            nextRevision,
-            isIntentionalReset: Boolean(pendingReset),
-          });
-        } else if (comparison === 'remote_ahead' || (localEmpty && !remoteEmpty)) {
-          setModalState({
-            kind: 'confirm_restore',
-            fileId: nextMeta.fileId!,
-            fileName: nextMeta.fileName,
-            remoteState: remote.parsed.state,
-            remoteHash: remote.parsed.sha256,
-            remoteRevision: remote.parsed.revision,
-            remoteUpdatedAt:
-              remote.parsed.updatedAt ?? remote.meta.modifiedTime ?? null,
-            remoteHeadRevisionId: remote.meta.headRevisionId ?? null,
-            remoteServerVersion: remote.meta.version ?? null,
-            remoteUnknownFields: remote.parsed.unknownFields,
-            remoteIntentionalReset: remoteResetRecord,
-          });
-        } else {
-          setModalState({
-            kind: 'conflict',
-            context: {
-              status: 'conflict',
-              fileId: nextMeta.fileId!,
-              fileName: nextMeta.fileName,
-              localHash: currentHash,
-              remoteHash: remote.parsed.sha256,
-              remoteRevision: remote.parsed.revision,
-              remoteUpdatedAt:
-                remote.parsed.updatedAt ?? remote.meta.modifiedTime ?? null,
-              remoteHeadRevisionId: remote.meta.headRevisionId ?? null,
-              remoteServerVersion: remote.meta.version ?? null,
-              remoteState: remote.parsed.state,
-              remoteUnknownFields: remote.parsed.unknownFields,
-              lastSyncedHash: nextMeta.lastSyncedHash,
-              lastSyncedRevision: nextMeta.lastSyncedRevision,
-              remoteIntentionalReset: remoteResetRecord,
-            },
-          });
-        }
-        notify('Arquivo oficial vinculado com identidade Google verificada.');
-      } catch (err) {
-        handleDriveError(err, 'Não foi possível ler ou validar o arquivo selecionado.');
-      } finally {
-        syncLockRef.current = false;
-        setIsBusy(false);
-        setBusyLabel(null);
-      }
-    },
-    [handleDriveError, notify, saveLocalSnapshot, updateSyncMetadata]
-  );
+    if (singleCandidate) {
+      await bindSpecificFile(singleCandidate, { autoMode: true });
+    }
+  }, [bindSpecificFile, handleDriveError]);
 
   const pickFileWithGooglePicker = useCallback(async () => {
     if (syncLockRef.current) return;
@@ -1138,21 +1310,32 @@ export function useDriveSync({
 
     syncLockRef.current = true;
     setIsBusy(true);
-    setBusyLabel('Comparando progresso local com o Google Drive...');
+    setBusyLabel('Sincronizando e validando dados com o Google Drive...');
     setStatusFeedback(null);
+    let shouldDrainNextFifo = false;
     try {
-      await runSyncCycleWithUI('manual', {
+      const result = await runSyncCycleWithUI('manual', {
         silentIfInSync: false,
-        openConfirmOnPush: true,
+        openConfirmOnPush: false,
+        autoApplySafeRemote: true,
       });
+      if (result?.status === 'pushed_confirmed' && (result.remainingOutboxCount ?? 0) > 0) {
+        shouldDrainNextFifo = true;
+      }
     } catch (err) {
       handleDriveError(err, 'Erro ao sincronizar com o Google Drive.');
     } finally {
       syncLockRef.current = false;
       setIsBusy(false);
       setBusyLabel(null);
+      if (shouldDrainNextFifo) {
+        fifoDrainTimerRef.current = window.setTimeout(() => {
+          fifoDrainTimerRef.current = null;
+          void runSafeAutoSync('retry');
+        }, 450);
+      }
     }
-  }, [handleDriveError, linkOfficialFile, runSyncCycleWithUI]);
+  }, [handleDriveError, linkOfficialFile, runSafeAutoSync, runSyncCycleWithUI]);
 
   const confirmPushToDrive = useCallback(async () => {
     if (modalRef.current?.kind !== 'confirm_push' || syncLockRef.current) return;
@@ -1474,16 +1657,23 @@ export function useDriveSync({
     }
   }, [runSafeAutoSync, updateSyncMetadata]);
 
+  const isRecovering = nextRetryAt !== null;
+
   const autosaveCountdownLabel = useMemo(() => {
     if (concurrencyBlockedReason) return 'Suspensa (sem trava segura entre abas)';
     if (!localPersistenceConfirmed) return 'Suspensa (IndexedDB não confirmado)';
-    if (accountBlockedReason) return 'Bloqueada (conta divergente / não comprovada)';
-    if (needsReconnect && !isConnected && syncMetadata.fileId) return 'Reconecte sua conta Google';
-    if (!isConnected || !syncMetadata.fileId) return 'Conecte e vincule o arquivo';
-    if (!isOnline) return 'Aguardando internet (salvo na fila IndexedDB)';
+    if (accountBlockedReason) return 'Atenção necessária (conta divergente / não comprovada)';
+    if (needsReconnect && !isConnected && syncMetadata.fileId) return 'Aguardando reconexão Google';
+    if (!isConnected || !syncMetadata.fileId) return 'Aguardando conexão Google';
+    if (!isOnline) return 'Aguardando conexão (fila preservada no IndexedDB)';
     if (!syncMetadata.autoSyncEnabled) return 'Sincronização automática pausada';
     if (isBusy) return 'Sincronizando agora…';
-    if (!hasPendingChanges) return 'Tudo sincronizado';
+    if (nextRetryAt) {
+      return `Recuperando dados (${recoveryAttemptCount}/${MAX_AUTO_SYNC_RETRIES}) em ${formatCountdown(
+        Math.max(0, nextRetryAt - nowMs)
+      )}`;
+    }
+    if (!hasPendingChanges) return 'Sincronizado (verificação contínua ativa)';
     return formatCountdown(nextAutoSyncAt ? Math.max(0, nextAutoSyncAt - nowMs) : null);
   }, [
     accountBlockedReason,
@@ -1495,7 +1685,9 @@ export function useDriveSync({
     localPersistenceConfirmed,
     needsReconnect,
     nextAutoSyncAt,
+    nextRetryAt,
     nowMs,
+    recoveryAttemptCount,
     syncMetadata.autoSyncEnabled,
     syncMetadata.fileId,
   ]);
@@ -1503,11 +1695,13 @@ export function useDriveSync({
   const syncSituation: DriveSyncSituation = useMemo(() => {
     if (concurrencyBlockedReason || !localPersistenceConfirmed) return 'bloqueado_concorrencia';
     if (accountBlockedReason) return 'bloqueado_conta';
-    if (!isOnline) return 'offline';
-    if (isBusy) return 'verificando';
     if (modalState?.kind === 'conflict') return 'conflito';
+    if (!isOnline) return 'offline';
     if (!isConnected) return 'desconectado';
+    if (isRecovering) return 'recuperando';
+    if (isBusy) return 'verificando';
     if (!syncMetadata.fileId) return 'nao_vinculado';
+    if (syncMetadata.lastError) return 'erro';
     if (!isHydrated || !localHash || !syncMetadata.lastSyncedHash || hasPendingChanges) {
       return 'pendente';
     }
@@ -1523,10 +1717,12 @@ export function useDriveSync({
     isConnected,
     isHydrated,
     isOnline,
+    isRecovering,
     localHash,
     localPersistenceConfirmed,
     modalState?.kind,
     syncMetadata.fileId,
+    syncMetadata.lastError,
     syncMetadata.lastRemoteHash,
     syncMetadata.lastSyncedHash,
   ]);
@@ -1534,6 +1730,9 @@ export function useDriveSync({
   return {
     googleUser,
     sessionIdentity,
+    isAuthInitialized,
+    startupAuthPhase,
+    authPromptDismissed,
     isConnected,
     needsReconnect,
     accountBlockedReason,
@@ -1544,7 +1743,11 @@ export function useDriveSync({
     modalState,
     syncSituation,
     autosaveCountdownLabel,
+    recoveryAttemptCount,
+    nextRetryAt,
+    isRecovering,
     setModalState,
+    dismissAuthPrompt,
     connectGoogle,
     disconnectGoogle,
     linkOfficialFile,

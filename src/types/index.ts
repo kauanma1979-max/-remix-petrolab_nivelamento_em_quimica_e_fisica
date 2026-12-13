@@ -485,12 +485,14 @@ export type DriveSyncSituation =
   | 'sincronizado'
   | 'pendente'
   | 'verificando'
+  | 'recuperando'
   | 'offline'
   | 'conflito'
   | 'bloqueado_conta'
   | 'bloqueado_concorrencia'
   | 'nao_vinculado'
-  | 'desconectado';
+  | 'desconectado'
+  | 'erro';
 
 export interface SyncConflictContext {
   status: 'conflict' | 'remote_ahead' | 'bootstrap_required';

@@ -104,10 +104,34 @@ export function resolveGoogleProviderUid(user: User | null): string | null {
   return cachedGoogleSubByUid.get(user.uid) ?? null;
 }
 
+export function getCurrentFirebaseUser(): User | null {
+  return auth.currentUser;
+}
+
 export function initGoogleAuth(
   onAuthSuccess?: (user: User, token: string) => void,
-  onAuthNeedsToken?: (user: User | null) => void
+  onAuthNeedsToken?: (user: User | null) => void,
+  onAuthInitialized?: () => void
 ): () => void {
+  let resolvedOnce = false;
+  const markInitialized = () => {
+    if (!resolvedOnce) {
+      resolvedOnce = true;
+      onAuthInitialized?.();
+    }
+  };
+
+  if (typeof (auth as { authStateReady?: () => Promise<void> }).authStateReady === 'function') {
+    void (auth as { authStateReady: () => Promise<void> })
+      .authStateReady()
+      .then(() => {
+        markInitialized();
+      })
+      .catch(() => {
+        markInitialized();
+      });
+  }
+
   return onAuthStateChanged(auth, (user) => {
     if (user) {
       if (cachedAccessToken) {
@@ -120,6 +144,7 @@ export function initGoogleAuth(
       cachedAccessToken = null;
       onAuthNeedsToken?.(null);
     }
+    markInitialized();
   });
 }
 

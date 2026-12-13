@@ -9,6 +9,8 @@ interface DriveSyncModalProps {
   localState: StudentProgressState;
   isBusy: boolean;
   onClose: () => void;
+  onConnectGoogle: () => void;
+  onDismissAuthPrompt: () => void;
   onBindFile: (file: DriveFileSummary) => void;
   onPickWithGooglePicker: () => void;
   onRequestCreateOfficial: () => void;
@@ -44,6 +46,8 @@ export function DriveSyncModal({
   localState,
   isBusy,
   onClose,
+  onConnectGoogle,
+  onDismissAuthPrompt,
   onBindFile,
   onPickWithGooglePicker,
   onRequestCreateOfficial,
@@ -55,6 +59,7 @@ export function DriveSyncModal({
   if (!modalState) return null;
 
   const localSummary = summarizeProgress(localState);
+  const handleDismissOrClose = modalState.kind === 'auth_prompt' ? onDismissAuthPrompt : onClose;
 
   return (
     <div
@@ -72,6 +77,10 @@ export function DriveSyncModal({
                 Sincronização Google Drive · Arquivo Único
               </p>
               <h3 id="drive-sync-modal-title" className="type-section-title mt-0.5">
+                {modalState.kind === 'auth_prompt' &&
+                  (modalState.mode === 'reconnect'
+                    ? 'Reconectar conta Google'
+                    : 'Conectar conta Google')}
                 {modalState.kind === 'link_or_create' && 'Vincular arquivo oficial no Google Drive'}
                 {modalState.kind === 'confirm_create' && `Criar ${OFFICIAL_BACKUP_FILENAME}`}
                 {modalState.kind === 'confirm_push' && 'Confirmar envio para o Google Drive'}
@@ -82,7 +91,7 @@ export function DriveSyncModal({
           </div>
           <button
             type="button"
-            onClick={onClose}
+            onClick={handleDismissOrClose}
             disabled={isBusy}
             className="inline-flex h-10 w-10 items-center justify-center rounded-lg text-[var(--color-text-muted)] hover:bg-[var(--color-surface-muted)] hover:text-[var(--color-text)] cursor-pointer"
             aria-label="Fechar janela de sincronização"
@@ -90,6 +99,68 @@ export function DriveSyncModal({
             <X className="h-5 w-5" />
           </button>
         </div>
+
+        {/* 0. Solicitação automática segura de autenticação / reconexão */}
+        {modalState.kind === 'auth_prompt' && (
+          <div className="space-y-4 text-sm text-[var(--color-text-secondary)]">
+            <div className="rounded-xl border border-[var(--color-primary-border)] bg-[var(--color-primary-soft)] p-4 space-y-2">
+              <p className="font-semibold text-[var(--color-text)]">
+                {modalState.mode === 'reconnect'
+                  ? 'Sessão do Google Drive recarregada ou expirada.'
+                  : 'Conecte sua conta Google para carregar e sincronizar seus estudos.'}
+              </p>
+              <p className="text-xs text-[var(--color-text-secondary)]">
+                {modalState.mode === 'reconnect' ? (
+                  <>
+                    Para retomar a sincronização automática
+                    {modalState.email ? ` com ${modalState.email}` : ''}, autorize novamente o acesso ao
+                    Google Drive. Seus estudos salvos neste navegador permanecem preservados no IndexedDB.
+                  </>
+                ) : (
+                  <>
+                    O PetroLab utiliza exclusivamente o arquivo único{' '}
+                    <strong className="font-mono text-[var(--color-text)]">{OFFICIAL_BACKUP_FILENAME}</strong>{' '}
+                    com verificação SHA-256 para manter seu progresso sincronizado automaticamente entre
+                    navegadores e dispositivos.
+                  </>
+                )}
+              </p>
+            </div>
+
+            <div className="flex flex-wrap items-center justify-end gap-2.5 pt-2 border-t border-[var(--color-border)]">
+              <button
+                type="button"
+                onClick={onDismissAuthPrompt}
+                disabled={isBusy}
+                className="btn-secondary !min-h-11"
+              >
+                Continuar em modo local
+              </button>
+              <button
+                type="button"
+                onClick={onConnectGoogle}
+                disabled={isBusy}
+                className="gsi-material-button"
+              >
+                <div className="gsi-material-button-state" />
+                <div className="gsi-material-button-content-wrapper">
+                  <div className="gsi-material-button-icon">
+                    <svg version="1.1" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 48 48" style={{ display: 'block' }}>
+                      <path fill="#EA4335" d="M24 9.5c3.54 0 6.71 1.22 9.21 3.6l6.85-6.85C35.9 2.38 30.47 0 24 0 14.62 0 6.51 5.38 2.56 13.22l7.98 6.19C12.43 13.72 17.74 9.5 24 9.5z" />
+                      <path fill="#4285F4" d="M46.98 24.55c0-1.57-.15-3.09-.38-4.55H24v9.02h12.94c-.58 2.96-2.26 5.48-4.78 7.18l7.73 6c4.51-4.18 7.09-10.36 7.09-17.65z" />
+                      <path fill="#FBBC05" d="M10.53 28.59c-.48-1.45-.76-2.99-.76-4.59s.27-3.14.76-4.59l-7.98-6.19C.92 16.46 0 20.12 0 24c0 3.88.92 7.54 2.56 10.78l7.97-6.19z" />
+                      <path fill="#34A853" d="M24 48c6.48 0 11.93-2.13 15.89-5.81l-7.73-6c-2.15 1.45-4.92 2.3-8.16 2.3-6.26 0-11.57-4.22-13.47-9.91l-7.98 6.19C6.51 42.62 14.62 48 24 48z" />
+                      <path fill="none" d="M0 0h48v48H0z" />
+                    </svg>
+                  </div>
+                  <span className="gsi-material-button-contents">
+                    {modalState.mode === 'reconnect' ? 'Reconectar Google' : 'Conectar com Google'}
+                  </span>
+                </div>
+              </button>
+            </div>
+          </div>
+        )}
 
         {/* 1. Vincular arquivo existente ou criar pela primeira vez */}
         {modalState.kind === 'link_or_create' && (

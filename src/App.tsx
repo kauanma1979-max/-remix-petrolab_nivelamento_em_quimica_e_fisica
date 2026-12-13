@@ -242,7 +242,11 @@ export default function App() {
       if (e.key === 'Escape') {
         if (driveSync.modalState) {
           if (!driveSync.isBusy) {
-            driveSync.setModalState(null);
+            if (driveSync.modalState.kind === 'auth_prompt') {
+              driveSync.dismissAuthPrompt();
+            } else {
+              driveSync.setModalState(null);
+            }
           }
           return;
         }
@@ -270,7 +274,13 @@ export default function App() {
       window.removeEventListener('keydown', onKeyDown);
       window.removeEventListener('mousedown', onPointerDown);
     };
-  }, [utilitiesMenuOpen, driveSync.modalState, driveSync.isBusy, driveSync.setModalState]);
+  }, [
+    utilitiesMenuOpen,
+    driveSync.modalState,
+    driveSync.isBusy,
+    driveSync.setModalState,
+    driveSync.dismissAuthPrompt,
+  ]);
 
   // Cronômetro real de dedicação por disciplina
   useEffect(() => {
@@ -380,6 +390,22 @@ export default function App() {
         )
       : null;
 
+  if (!isHydrated || !driveSync.isAuthInitialized) {
+    return (
+      <div className="min-h-screen bg-[var(--color-bg)] text-[var(--color-text)] flex items-center justify-center p-6">
+        <div className="surface-card max-w-md w-full p-6 text-center space-y-3">
+          <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-xl bg-[var(--color-primary-soft)] text-[var(--color-primary)]">
+            <Cloud className="h-6 w-6 animate-pulse" aria-hidden="true" />
+          </div>
+          <h1 className="type-section-title">PetroLab</h1>
+          <p className="text-sm text-[var(--color-text-secondary)]">
+            Carregando seus estudos e verificando sincronização…
+          </p>
+        </div>
+      </div>
+    );
+  }
+
   return (
     <div className="min-h-screen bg-[var(--color-bg)] text-[var(--color-text)] flex flex-col">
       <a href="#conteudo-principal" className="skip-link">
@@ -466,13 +492,16 @@ export default function App() {
               className={`h-4 w-4 ${
                 driveSync.syncSituation === 'conflito' ||
                 driveSync.syncSituation === 'bloqueado_conta' ||
-                driveSync.syncSituation === 'bloqueado_concorrencia'
+                driveSync.syncSituation === 'bloqueado_concorrencia' ||
+                driveSync.syncSituation === 'erro'
                   ? 'text-[var(--color-error)]'
                   : driveSync.needsReconnect && !driveSync.isConnected && syncMetadata.fileId
                     ? 'text-[var(--color-warning)]'
                     : driveSync.syncSituation === 'verificando'
                       ? 'text-[var(--color-primary)] animate-pulse'
-                      : driveSync.syncSituation === 'pendente' || driveSync.syncSituation === 'offline'
+                      : driveSync.syncSituation === 'recuperando' ||
+                          driveSync.syncSituation === 'pendente' ||
+                          driveSync.syncSituation === 'offline'
                         ? 'text-[var(--color-warning)]'
                         : driveSync.syncSituation === 'sincronizado'
                           ? 'text-[var(--color-success)]'
@@ -486,39 +515,41 @@ export default function App() {
             {(() => {
               if (
                 driveSync.syncSituation === 'bloqueado_conta' ||
-                driveSync.syncSituation === 'bloqueado_concorrencia'
+                driveSync.syncSituation === 'bloqueado_concorrencia' ||
+                driveSync.syncSituation === 'conflito' ||
+                driveSync.syncSituation === 'erro'
               ) {
                 return (
                   <span className="hidden md:inline font-semibold text-[var(--color-error)]">
-                    · Bloqueado
+                    · Atenção necessária
                   </span>
                 );
               }
-              if (driveSync.syncSituation === 'conflito') {
-                return (
-                  <span className="hidden md:inline font-semibold text-[var(--color-error)]">
-                    · Conflito
-                  </span>
-                );
-              }
-              if (driveSync.needsReconnect && !driveSync.isConnected && syncMetadata.fileId) {
+              if (driveSync.syncSituation === 'recuperando') {
                 return (
                   <span className="hidden md:inline font-semibold text-[var(--color-warning)]">
-                    · Reconectar
-                  </span>
-                );
-              }
-              if (driveSync.syncSituation === 'verificando') {
-                return (
-                  <span className="hidden md:inline font-semibold text-[var(--color-primary)]">
-                    · Sincronizando…
+                    · Recuperando dados
                   </span>
                 );
               }
               if (driveSync.syncSituation === 'offline') {
                 return (
                   <span className="hidden md:inline font-semibold text-[var(--color-warning)]">
-                    · Offline
+                    · Aguardando conexão
+                  </span>
+                );
+              }
+              if (driveSync.syncSituation === 'verificando' || driveSync.syncSituation === 'pendente') {
+                return (
+                  <span className="hidden md:inline font-semibold text-[var(--color-primary)]">
+                    · Sincronizando
+                  </span>
+                );
+              }
+              if (driveSync.syncSituation === 'nao_vinculado' && driveSync.isConnected) {
+                return (
+                  <span className="hidden md:inline font-semibold text-[var(--color-primary)]">
+                    · Conectado
                   </span>
                 );
               }
@@ -529,16 +560,34 @@ export default function App() {
                   </span>
                 );
               }
-              if (driveSync.syncSituation === 'pendente') {
-                return (
-                  <span className="hidden md:inline font-semibold text-[var(--color-warning)]">
-                    · Pendente
-                  </span>
-                );
-              }
               return null;
             })()}
           </button>
+
+          {!driveSync.isConnected && (
+            <button
+              type="button"
+              onClick={() => void driveSync.connectGoogle()}
+              disabled={driveSync.isBusy}
+              className="gsi-material-button !h-10 !min-h-10 !px-3 !text-xs shadow-xs"
+              aria-label="Conectar com Google"
+              title="Conectar com Google"
+            >
+              <div className="gsi-material-button-state" />
+              <div className="gsi-material-button-content-wrapper">
+                <div className="gsi-material-button-icon !mr-2 !h-4 !w-4 !min-w-4">
+                  <svg version="1.1" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 48 48" style={{ display: 'block' }}>
+                    <path fill="#EA4335" d="M24 9.5c3.54 0 6.71 1.22 9.21 3.6l6.85-6.85C35.9 2.38 30.47 0 24 0 14.62 0 6.51 5.38 2.56 13.22l7.98 6.19C12.43 13.72 17.74 9.5 24 9.5z" />
+                    <path fill="#4285F4" d="M46.98 24.55c0-1.57-.15-3.09-.38-4.55H24v9.02h12.94c-.58 2.96-2.26 5.48-4.78 7.18l7.73 6c4.51-4.18 7.09-10.36 7.09-17.65z" />
+                    <path fill="#FBBC05" d="M10.53 28.59c-.48-1.45-.76-2.99-.76-4.59s.27-3.14.76-4.59l-7.98-6.19C.92 16.46 0 20.12 0 24c0 3.88.92 7.54 2.56 10.78l7.97-6.19z" />
+                    <path fill="#34A853" d="M24 48c6.48 0 11.93-2.13 15.89-5.81l-7.73-6c-2.15 1.45-4.92 2.3-8.16 2.3-6.26 0-11.57-4.22-13.47-9.91l-7.98 6.19C6.51 42.62 14.62 48 24 48z" />
+                    <path fill="none" d="M0 0h48v48H0z" />
+                  </svg>
+                </div>
+                <span className="gsi-material-button-contents">Conectar com Google</span>
+              </div>
+            </button>
+          )}
 
           <div ref={utilitiesMenuRef} className="relative">
             <button
@@ -1302,8 +1351,16 @@ export default function App() {
         localState={state}
         isBusy={driveSync.isBusy}
         onClose={() => {
-          if (!driveSync.isBusy) driveSync.setModalState(null);
+          if (!driveSync.isBusy) {
+            if (driveSync.modalState?.kind === 'auth_prompt') {
+              driveSync.dismissAuthPrompt();
+            } else {
+              driveSync.setModalState(null);
+            }
+          }
         }}
+        onConnectGoogle={driveSync.connectGoogle}
+        onDismissAuthPrompt={driveSync.dismissAuthPrompt}
         onBindFile={driveSync.bindSpecificFile}
         onPickWithGooglePicker={driveSync.pickFileWithGooglePicker}
         onRequestCreateOfficial={driveSync.requestCreateOfficialFile}

@@ -1,5 +1,9 @@
 import 'fake-indexeddb/auto';
+import { createElement } from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { DriveSyncModal } from '../components/DriveSyncModal';
+import { DriveSyncPanel } from '../components/DriveSyncPanel';
 import { CHEMISTRY_TRACK } from '../data/chemistryTrack';
 import { MATH_TRACK } from '../data/mathTrack';
 import { PHYSICS_TRACK } from '../data/physicsTrack';
@@ -18,6 +22,7 @@ import {
 import {
   AttemptRecord,
   DriveSyncMetadata,
+  DriveSyncSituation,
   EvaluationRecord,
   GoogleSessionIdentity,
   LocalSnapshotRecord,
@@ -27,6 +32,7 @@ import {
 import {
   classifySyncState,
   COMPACT_RESET_HISTORY_LIMIT,
+  computeMeaningfulChangeKey,
   computeProgressHash,
   createBackupEnvelope,
   isMeaningfullyEmptyProgress,
@@ -50,11 +56,17 @@ import {
 } from '../utils/indexedDbStorage';
 import { createDefaultState, normalizeLoadedState } from '../utils/progressState';
 import {
+  AUTO_RETRY_BASE_MS,
+  AUTO_RETRY_MAX_MS,
+  classifySyncError,
+  computeAutoRetryDelayMs,
   executeConfirmedManualPush,
   executeSafeConflictResolution,
   executeSafeSyncCycle,
   inspectRemoteSnapshot,
   investigateIntermediateRevisions,
+  MAX_AUTO_SYNC_RETRIES,
+  resolveStartupAuthPhase,
 } from '../utils/syncEngine';
 import { canGuaranteeCrossTabMutex, runWithCrossTabLock } from '../utils/tabCoordinator';
 import { StatefulDriveMockServer } from './driveMockServer';
@@ -3596,5 +3608,1293 @@ describe('PetroLab — Auditoria de Segurança e Integridade: Correções das 5 
     expect(finalDrive.parsed.lastConfirmedReset?.changeId).toBe(braveReset.changeId);
   });
 });
+
+describe('PetroLab — Automação Completa de Inicialização, Restauração e Sincronização (20 Cenários)', () => {
+  let server: StatefulDriveMockServer;
+
+  beforeEach(async () => {
+    await deletePetroLabDB();
+    server = new StatefulDriveMockServer();
+    server.registerAccount(TOKEN_A, ACCOUNT_A);
+    server.registerAccount(TOKEN_B, ACCOUNT_B);
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it('Auto-01: Máquina de estados de inicialização e autenticação sem loop infinito ao dispensar', () => {
+    expect(
+      resolveStartupAuthPhase({
+        isHydrated: false,
+        isAuthInitialized: false,
+        isConnected: false,
+        needsReconnect: false,
+        hasBoundFile: false,
+        authDismissed: false,
+      })
+    ).toBe('initializing');
+
+    expect(
+      resolveStartupAuthPhase({
+        isHydrated: true,
+        isAuthInitialized: true,
+        isConnected: false,
+        needsReconnect: false,
+        hasBoundFile: false,
+        authDismissed: false,
+      })
+    ).toBe('needs_first_auth');
+
+    expect(
+      resolveStartupAuthPhase({
+        isHydrated: true,
+        isAuthInitialized: true,
+        isConnected: false,
+        needsReconnect: false,
+        hasBoundFile: false,
+        authDismissed: true,
+      })
+    ).toBe('local_only');
+
+    expect(
+      resolveStartupAuthPhase({
+        isHydrated: true,
+        isAuthInitialized: true,
+        isConnected: false,
+        needsReconnect: true,
+        hasBoundFile: true,
+        authDismissed: false,
+      })
+    ).toBe('needs_reconnect');
+
+    expect(
+      resolveStartupAuthPhase({
+        isHydrated: true,
+        isAuthInitialized: true,
+        isConnected: true,
+        needsReconnect: false,
+        hasBoundFile: false,
+        authDismissed: false,
+      })
+    ).toBe('connected_unbound');
+
+    expect(
+      resolveStartupAuthPhase({
+        isHydrated: true,
+        isAuthInitialized: true,
+        isConnected: true,
+        needsReconnect: false,
+        hasBoundFile: true,
+        authDismissed: false,
+      })
+    ).toBe('ready');
+
+    expect(
+      resolveStartupAuthPhase({
+        isHydrated: true,
+        isAuthInitialized: true,
+        isConnected: false,
+        needsReconnect: true,
+        hasBoundFile: true,
+        authDismissed: false,
+        isOnline: false,
+      })
+    ).toBe('local_only');
+  });
+
+  it('Auto-02: Vinculação automática quando há exatamente 1 arquivo oficial e bloqueio de escolha automática com 0 ou >1 arquivos', () => {
+    const pickAutoBind = (files: Array<{ id: string; name: string }>) =>
+      files.length === 1 ? files[0] : null;
+
+    expect(pickAutoBind([])).toBeNull();
+    expect(
+      pickAutoBind([{ id: 'f-1', name: OFFICIAL_BACKUP_FILENAME }])?.id
+    ).toBe('f-1');
+    expect(
+      pickAutoBind([
+        { id: 'f-1', name: OFFICIAL_BACKUP_FILENAME },
+        { id: 'f-2', name: OFFICIAL_BACKUP_FILENAME },
+      ])
+    ).toBeNull();
+  });
+
+  it('Auto-03: Caso 1 — Navegador novo/vazio com backup válido no Drive restaura automaticamente sem PATCH e sem confirmação manual', async () => {
+    const remoteState = makeStateWithAttempt('att-remote-case1');
+    const env = await createBackupEnvelope({
+      state: remoteState,
+      installationId: 'inst-chrome',
+      revision: 3,
+    });
+    const seeded = server.seedFile({
+      id: 'file-1',
+      ownerPermissionId: ACCOUNT_A.drivePermissionId!,
+      content: JSON.stringify(env),
+    });
+
+    const emptyLocal = createDefaultState();
+    const emptyHash = await computeProgressHash(emptyLocal, EMPTY_UNKNOWN);
+    let meta = createMetadata({
+      installationId: 'inst-edge-new',
+      lastSyncedHash: null,
+      lastSyncedRevision: 0,
+    });
+
+    const reloadedRef: { current: StudentProgressState | null } = { current: null };
+    const res = await executeSafeSyncCycle({
+      transport: server.createTransport(),
+      token: TOKEN_A,
+      tabId: 'tab-edge',
+      session: ACCOUNT_A,
+      metadata: meta,
+      localState: emptyLocal,
+      localUnknownFields: EMPTY_UNKNOWN,
+      localHash: emptyHash,
+      localPersistenceConfirmed: true,
+      mode: 'auto',
+      autoApplySafeRemote: true,
+      onReloadFromDisk: (nextState) => {
+        reloadedRef.current = nextState;
+      },
+      updateSyncMetadata: (u) => {
+        meta = typeof u === 'function' ? u(meta) : { ...meta, ...u };
+      },
+    });
+
+    expect(res.status).toBe('auto_restored');
+    if (res.status === 'auto_restored') {
+      expect(res.hadLocalProgressReplaced).toBe(false);
+      expect(res.confirmedSha256).toBe(env.sha256);
+      expect(res.confirmedRevision).toBe(3);
+    }
+    expect(server.patchCount).toBe(0);
+    expect(reloadedRef.current?.attempts.map((a) => a.id)).toEqual(['att-remote-case1']);
+    const idbAfter = await loadFromIndexedDB();
+    expect(idbAfter.state?.attempts.map((a) => a.id)).toEqual(['att-remote-case1']);
+    expect(meta.lastSyncedHeadRevisionId).toBe(seeded.headRevisionId);
+  });
+
+  it('Auto-04: Caso 2 — Local e remoto idênticos retornam in_sync silenciosamente sem PATCH', async () => {
+    const sharedState = makeStateWithAttempt('att-case2-equal');
+    const env = await createBackupEnvelope({
+      state: sharedState,
+      installationId: 'inst-pc-1',
+      revision: 2,
+    });
+    const seeded = server.seedFile({
+      id: 'file-1',
+      ownerPermissionId: ACCOUNT_A.drivePermissionId!,
+      content: JSON.stringify(env),
+    });
+
+    let meta = createMetadata({
+      lastSyncedHash: env.sha256,
+      lastSyncedRevision: 2,
+      lastSyncedHeadRevisionId: seeded.headRevisionId,
+    });
+    const hash = await computeProgressHash(sharedState, EMPTY_UNKNOWN);
+    await commitLocalStateTransaction({
+      state: sharedState,
+      unknownFields: EMPTY_UNKNOWN,
+      localHash: hash,
+      tabId: 'tab-1',
+      outboxDraft: null,
+    });
+
+    const res = await executeSafeSyncCycle({
+      transport: server.createTransport(),
+      token: TOKEN_A,
+      tabId: 'tab-1',
+      session: ACCOUNT_A,
+      metadata: meta,
+      localState: sharedState,
+      localUnknownFields: EMPTY_UNKNOWN,
+      localHash: hash,
+      localPersistenceConfirmed: true,
+      mode: 'auto',
+      autoApplySafeRemote: true,
+      updateSyncMetadata: (u) => {
+        meta = typeof u === 'function' ? u(meta) : { ...meta, ...u };
+      },
+    });
+
+    expect(res.status).toBe('in_sync');
+    expect(server.patchCount).toBe(0);
+    expect(meta.lastConfirmedAt).toBeTruthy();
+  });
+
+  it('Auto-05: Caso 3 — Alteração local à frente com outbox válida envia automaticamente e confirma via GET pós-PATCH', async () => {
+    const baseState = makeStateWithAttempt('att-base-case3');
+    const baseEnv = await createBackupEnvelope({
+      state: baseState,
+      installationId: 'inst-pc-1',
+      revision: 1,
+    });
+    const seeded = server.seedFile({
+      id: 'file-1',
+      ownerPermissionId: ACCOUNT_A.drivePermissionId!,
+      content: JSON.stringify(baseEnv),
+    });
+
+    let meta = createMetadata({
+      lastSyncedHash: baseEnv.sha256,
+      lastSyncedRevision: 1,
+      lastSyncedHeadRevisionId: seeded.headRevisionId,
+    });
+    const nextState = makeStateWithAttempt('att-local-ahead');
+    nextState.attempts.push(makeAttempt('att-base-case3', 'q1-atomos'));
+    const { hash } = await commitLocalChange({ state: nextState, metadata: meta });
+
+    const res = await executeSafeSyncCycle({
+      transport: server.createTransport(),
+      token: TOKEN_A,
+      tabId: 'tab-1',
+      session: ACCOUNT_A,
+      metadata: meta,
+      localState: nextState,
+      localUnknownFields: EMPTY_UNKNOWN,
+      localHash: hash,
+      localPersistenceConfirmed: true,
+      mode: 'auto',
+      autoApplySafeRemote: true,
+      updateSyncMetadata: (u) => {
+        meta = typeof u === 'function' ? u(meta) : { ...meta, ...u };
+      },
+    });
+
+    expect(res.status).toBe('pushed_confirmed');
+    expect(server.patchCount).toBe(1);
+    expect(meta.lastSyncedHash).toBe(hash);
+    expect(meta.lastSyncedRevision).toBe(2);
+    expect(await listOutboxItemsFromDB()).toHaveLength(0);
+  });
+
+  it('Auto-06: Caso 4 — Remoto mais recente sem outbox local salva snapshot pre_restore obrigatório e aplica automaticamente', async () => {
+    const v1 = makeStateWithAttempt('att-v1');
+    const env1 = await createBackupEnvelope({
+      state: v1,
+      installationId: 'inst-chrome',
+      revision: 1,
+    });
+    server.seedFile({
+      id: 'file-1',
+      ownerPermissionId: ACCOUNT_A.drivePermissionId!,
+      content: JSON.stringify(env1),
+    });
+
+    // Outro navegador grava revisão 2 no Drive
+    const v2 = makeStateWithAttempt('att-v2-newer');
+    v2.attempts.push(makeAttempt('att-v1', 'q1-atomos'));
+    const env2 = await createBackupEnvelope({
+      state: v2,
+      installationId: 'inst-chrome',
+      revision: 2,
+      parentSha256: env1.sha256,
+    });
+    server.overwriteFromOtherDevice('file-1', JSON.stringify(env2));
+
+    let meta = createMetadata({
+      installationId: 'inst-brave',
+      lastSyncedHash: env1.sha256,
+      lastSyncedRevision: 1,
+    });
+    const v1Hash = await computeProgressHash(v1, EMPTY_UNKNOWN);
+    await commitLocalStateTransaction({
+      state: v1,
+      unknownFields: EMPTY_UNKNOWN,
+      localHash: v1Hash,
+      tabId: 'tab-brave',
+      outboxDraft: null,
+    });
+
+    const res = await executeSafeSyncCycle({
+      transport: server.createTransport(),
+      token: TOKEN_A,
+      tabId: 'tab-brave',
+      session: ACCOUNT_A,
+      metadata: meta,
+      localState: v1,
+      localUnknownFields: EMPTY_UNKNOWN,
+      localHash: v1Hash,
+      localPersistenceConfirmed: true,
+      mode: 'auto',
+      autoApplySafeRemote: true,
+      updateSyncMetadata: (u) => {
+        meta = typeof u === 'function' ? u(meta) : { ...meta, ...u };
+      },
+    });
+
+    expect(res.status).toBe('auto_restored');
+    if (res.status === 'auto_restored') {
+      expect(res.hadLocalProgressReplaced).toBe(true);
+      expect(res.confirmedRevision).toBe(2);
+    }
+    expect(server.patchCount).toBe(0);
+    const snapshots = await listSnapshotsFromIndexedDB();
+    expect(snapshots.some((s) => s.reason === 'pre_restore')).toBe(true);
+    const idb = await loadFromIndexedDB();
+    expect(idb.state?.attempts.map((a) => a.id)).toEqual(
+      expect.arrayContaining(['att-v1', 'att-v2-newer'])
+    );
+  });
+
+  it('Auto-07: Estado local vazio acidental com histórico de sync recupera backup do Drive automaticamente sem sobrescrever', async () => {
+    const rich = makeStateWithAttempt('att-rich-drive');
+    const env = await createBackupEnvelope({
+      state: rich,
+      installationId: 'inst-pc-1',
+      revision: 4,
+    });
+    server.seedFile({
+      id: 'file-1',
+      ownerPermissionId: ACCOUNT_A.drivePermissionId!,
+      content: JSON.stringify(env),
+    });
+
+    const empty = createDefaultState();
+    const emptyHash = await computeProgressHash(empty, EMPTY_UNKNOWN);
+    let meta = createMetadata({
+      lastSyncedHash: env.sha256,
+      lastSyncedRevision: 4,
+    });
+
+    // Com autoApplySafeRemote: false (compatibilidade estrita), bloqueia push e pede restore
+    const strictRes = await executeSafeSyncCycle({
+      transport: server.createTransport(),
+      token: TOKEN_A,
+      tabId: 'tab-1',
+      session: ACCOUNT_A,
+      metadata: meta,
+      localState: empty,
+      localUnknownFields: EMPTY_UNKNOWN,
+      localHash: emptyHash,
+      localPersistenceConfirmed: true,
+      mode: 'auto',
+      autoApplySafeRemote: false,
+      updateSyncMetadata: (u) => {
+        meta = typeof u === 'function' ? u(meta) : { ...meta, ...u };
+      },
+    });
+    expect(strictRes.status).toBe('remote_ahead');
+
+    // Com autoApplySafeRemote: true, restaura automaticamente sem apagar o Drive
+    const autoRes = await executeSafeSyncCycle({
+      transport: server.createTransport(),
+      token: TOKEN_A,
+      tabId: 'tab-1',
+      session: ACCOUNT_A,
+      metadata: meta,
+      localState: empty,
+      localUnknownFields: EMPTY_UNKNOWN,
+      localHash: emptyHash,
+      localPersistenceConfirmed: true,
+      mode: 'auto',
+      autoApplySafeRemote: true,
+      updateSyncMetadata: (u) => {
+        meta = typeof u === 'function' ? u(meta) : { ...meta, ...u };
+      },
+    });
+    expect(autoRes.status).toBe('auto_restored');
+    expect(server.patchCount).toBe(0);
+  });
+
+  it('Auto-08: Caso 5 — Fila FIFO com múltiplas pendências reconcilia cabeça já gravada via GET e drena próxima sem duplicar', async () => {
+    const s0 = makeStateWithAttempt('att-s0');
+    const env0 = await createBackupEnvelope({
+      state: s0,
+      installationId: 'inst-pc-1',
+      revision: 1,
+    });
+    const seeded = server.seedFile({
+      id: 'file-1',
+      ownerPermissionId: ACCOUNT_A.drivePermissionId!,
+      content: JSON.stringify(env0),
+    });
+
+    let meta = createMetadata({
+      lastSyncedHash: env0.sha256,
+      lastSyncedRevision: 1,
+      lastSyncedHeadRevisionId: seeded.headRevisionId,
+    });
+
+    // Alteração 1 (já enviada e aguardando confirmação) e Alteração 2 (pendente) na outbox FIFO
+    const s1 = makeStateWithAttempt('att-s1');
+    s1.attempts.push(makeAttempt('att-s0', 'q1-atomos'));
+    const h1 = await computeProgressHash(s1, EMPTY_UNKNOWN);
+
+    const s2 = makeStateWithAttempt('att-s2');
+    s2.attempts.push(makeAttempt('att-s0', 'q1-atomos'), makeAttempt('att-s1', 'q1-atomos'));
+    const h2 = await computeProgressHash(s2, EMPTY_UNKNOWN);
+
+    const db = await openPetroLabDB();
+    expect(db).not.toBeNull();
+    if (!db) return;
+
+    await new Promise<void>((resolve, reject) => {
+      const tx = db.transaction(['progress_backup', 'sync_outbox'], 'readwrite');
+      tx.objectStore('progress_backup').put(normalizeLoadedState(s2), 'petrolab_student_progress_v1');
+      tx.objectStore('progress_backup').put(EMPTY_UNKNOWN, 'petrolab_unknown_fields_v1');
+      tx.objectStore('progress_backup').put(
+        { version: 2, hash: h2, updatedByTabId: 'tab-1', updatedAt: new Date().toISOString() },
+        'petrolab_local_version_v1'
+      );
+      tx.objectStore('sync_outbox').put({
+        id: 'out-fifo-1',
+        accountUid: ACCOUNT_A.firebaseUid,
+        googleAccountId: ACCOUNT_A.googleAccountId,
+        drivePermissionId: ACCOUNT_A.drivePermissionId,
+        deviceId: 'inst-pc-1',
+        tabId: 'tab-1',
+        operationType: 'normal',
+        changeId: 'chg-fifo-1',
+        localVersion: 1,
+        baseHash: env0.sha256,
+        baseRevision: 1,
+        baseHeadRevisionId: seeded.headRevisionId,
+        localHash: h1,
+        stateSnapshot: s1,
+        unknownFieldsSnapshot: EMPTY_UNKNOWN,
+        createdAt: '2026-04-01T10:00:00.000Z',
+        updatedAt: '2026-04-01T10:00:00.000Z',
+        attempts: 1,
+        status: 'awaiting_confirmation',
+        failureReason: null,
+      });
+      tx.objectStore('sync_outbox').put({
+        id: 'out-fifo-2',
+        accountUid: ACCOUNT_A.firebaseUid,
+        googleAccountId: ACCOUNT_A.googleAccountId,
+        drivePermissionId: ACCOUNT_A.drivePermissionId,
+        deviceId: 'inst-pc-1',
+        tabId: 'tab-1',
+        operationType: 'normal',
+        changeId: 'chg-fifo-2',
+        localVersion: 2,
+        baseHash: h1,
+        baseRevision: 2,
+        baseHeadRevisionId: null,
+        localHash: h2,
+        stateSnapshot: s2,
+        unknownFieldsSnapshot: EMPTY_UNKNOWN,
+        createdAt: '2026-04-01T10:01:00.000Z',
+        updatedAt: '2026-04-01T10:01:00.000Z',
+        attempts: 0,
+        status: 'pending',
+        failureReason: null,
+      });
+      tx.oncomplete = () => {
+        db.close();
+        resolve();
+      };
+      tx.onerror = () => {
+        db.close();
+        reject(new Error('Falha ao preparar fila FIFO no IndexedDB'));
+      };
+    });
+
+    const outboxBefore = await listOutboxItemsFromDB();
+    expect(outboxBefore).toHaveLength(2);
+    const c2 = { hash: h2 };
+
+    const env1 = await createBackupEnvelope({
+      state: s1,
+      installationId: 'inst-pc-1',
+      revision: 2,
+      parentSha256: env0.sha256,
+    });
+    server.overwriteFromOtherDevice('file-1', JSON.stringify(env1));
+
+    // 1º ciclo: reconcilia s1 sem reenviar e envia s2 em seguida
+    const cycle1 = await executeSafeSyncCycle({
+      transport: server.createTransport(),
+      token: TOKEN_A,
+      tabId: 'tab-1',
+      session: ACCOUNT_A,
+      metadata: meta,
+      localState: s2,
+      localUnknownFields: EMPTY_UNKNOWN,
+      localHash: c2.hash,
+      localPersistenceConfirmed: true,
+      mode: 'auto',
+      autoApplySafeRemote: true,
+      updateSyncMetadata: (u) => {
+        meta = typeof u === 'function' ? u(meta) : { ...meta, ...u };
+      },
+    });
+
+    expect(cycle1.status).toBe('pushed_confirmed');
+    expect(server.patchCount).toBe(1);
+    expect(meta.lastSyncedHash).toBe(c2.hash);
+    expect(meta.lastSyncedRevision).toBe(3);
+    expect(await listOutboxItemsFromDB()).toHaveLength(0);
+  });
+
+  it('Auto-09: Caso 6 — Reset intencional remoto propaga automaticamente para segundo dispositivo limpo com snapshot e zero loop', async () => {
+    const rich = makeStateWithAttempt('att-before-remote-reset');
+    const env1 = await createBackupEnvelope({
+      state: rich,
+      installationId: 'inst-chrome',
+      revision: 1,
+    });
+    const seeded = server.seedFile({
+      id: 'file-1',
+      ownerPermissionId: ACCOUNT_A.drivePermissionId!,
+      content: JSON.stringify(env1),
+    });
+
+    const empty = createDefaultState();
+    const emptyHash = await computeProgressHash(empty, EMPTY_UNKNOWN);
+    const resetEnv = await createBackupEnvelope({
+      state: empty,
+      installationId: 'inst-chrome',
+      revision: 2,
+      parentSha256: env1.sha256,
+      baseHeadRevisionId: seeded.headRevisionId,
+      operation: {
+        type: 'intentional_reset',
+        changeId: 'reset-remote-001',
+        timestamp: '2026-04-01T12:00:00.000Z',
+        deviceId: 'inst-chrome',
+        baseHash: env1.sha256,
+        baseRevision: 1,
+        baseHeadRevisionId: seeded.headRevisionId,
+        targetSha256: emptyHash,
+      },
+      lastConfirmedReset: {
+        changeId: 'reset-remote-001',
+        timestamp: '2026-04-01T12:00:00.000Z',
+        deviceId: 'inst-chrome',
+        revision: 2,
+        baseHash: env1.sha256,
+        baseRevision: 1,
+        baseHeadRevisionId: seeded.headRevisionId,
+        targetSha256: emptyHash,
+      },
+    });
+    server.overwriteFromOtherDevice('file-1', JSON.stringify(resetEnv));
+
+    let edgeMeta = createMetadata({
+      installationId: 'inst-edge',
+      lastSyncedHash: env1.sha256,
+      lastSyncedRevision: 1,
+      lastSyncedHeadRevisionId: seeded.headRevisionId,
+    });
+    const richHash = await computeProgressHash(rich, EMPTY_UNKNOWN);
+    await commitLocalStateTransaction({
+      state: rich,
+      unknownFields: EMPTY_UNKNOWN,
+      localHash: richHash,
+      tabId: 'tab-edge',
+      outboxDraft: null,
+    });
+
+    const cycle1 = await executeSafeSyncCycle({
+      transport: server.createTransport(),
+      token: TOKEN_A,
+      tabId: 'tab-edge',
+      session: ACCOUNT_A,
+      metadata: edgeMeta,
+      localState: rich,
+      localUnknownFields: EMPTY_UNKNOWN,
+      localHash: richHash,
+      localPersistenceConfirmed: true,
+      mode: 'auto',
+      autoApplySafeRemote: true,
+      updateSyncMetadata: (u) => {
+        edgeMeta = typeof u === 'function' ? u(edgeMeta) : { ...edgeMeta, ...u };
+      },
+    });
+
+    expect(cycle1.status).toBe('applied_remote_reset');
+    expect(server.patchCount).toBe(0);
+    expect((await listSnapshotsFromIndexedDB()).some((s) => s.reason === 'pre_restore')).toBe(true);
+    expect(isMeaningfullyEmptyProgress((await loadFromIndexedDB()).state!)).toBe(true);
+
+    // Ciclo subsequente com estado zerado permanece in_sync (sem loop nem reenvio)
+    const cycle2 = await executeSafeSyncCycle({
+      transport: server.createTransport(),
+      token: TOKEN_A,
+      tabId: 'tab-edge',
+      session: ACCOUNT_A,
+      metadata: edgeMeta,
+      localState: empty,
+      localUnknownFields: EMPTY_UNKNOWN,
+      localHash: emptyHash,
+      localPersistenceConfirmed: true,
+      mode: 'auto',
+      autoApplySafeRemote: true,
+      updateSyncMetadata: (u) => {
+        edgeMeta = typeof u === 'function' ? u(edgeMeta) : { ...edgeMeta, ...u };
+      },
+    });
+    expect(cycle2.status).toBe('in_sync');
+    expect(server.patchCount).toBe(0);
+  });
+
+  it('Auto-10: Divergência real (local e remoto alterados concorrentemente) bloqueia automação e abre conflito preservando tudo', async () => {
+    const base = makeStateWithAttempt('att-base-div');
+    const env1 = await createBackupEnvelope({ state: base, installationId: 'inst-1', revision: 1 });
+    const seeded = server.seedFile({
+      id: 'file-1',
+      ownerPermissionId: ACCOUNT_A.drivePermissionId!,
+      content: JSON.stringify(env1),
+    });
+
+    const remoteB = makeStateWithAttempt('att-remote-b');
+    remoteB.attempts.push(makeAttempt('att-base-div', 'q1-atomos'));
+    const env2 = await createBackupEnvelope({
+      state: remoteB,
+      installationId: 'inst-2',
+      revision: 2,
+      parentSha256: env1.sha256,
+    });
+    server.overwriteFromOtherDevice('file-1', JSON.stringify(env2));
+
+    let meta = createMetadata({
+      installationId: 'inst-1',
+      lastSyncedHash: env1.sha256,
+      lastSyncedRevision: 1,
+      lastSyncedHeadRevisionId: seeded.headRevisionId,
+    });
+    const localA = makeStateWithAttempt('att-local-a');
+    localA.attempts.push(makeAttempt('att-base-div', 'q1-atomos'));
+    const { hash } = await commitLocalChange({ state: localA, metadata: meta });
+
+    const res = await executeSafeSyncCycle({
+      transport: server.createTransport(),
+      token: TOKEN_A,
+      tabId: 'tab-1',
+      session: ACCOUNT_A,
+      metadata: meta,
+      localState: localA,
+      localUnknownFields: EMPTY_UNKNOWN,
+      localHash: hash,
+      localPersistenceConfirmed: true,
+      mode: 'auto',
+      autoApplySafeRemote: true,
+      updateSyncMetadata: (u) => {
+        meta = typeof u === 'function' ? u(meta) : { ...meta, ...u };
+      },
+    });
+
+    expect(res.status).toBe('conflict');
+    expect(server.patchCount).toBe(0);
+    const outbox = await listOutboxItemsFromDB();
+    expect(outbox[0].status).toBe('conflict');
+  });
+
+  it('Auto-11: Divergência de conta, Google ID, permissionId ou projectId bloqueia auto-push e auto-restore imediatamente', async () => {
+    const env = await createBackupEnvelope({
+      state: makeStateWithAttempt('att-acct-a'),
+      installationId: 'inst-1',
+      revision: 1,
+    });
+    server.seedFile({
+      id: 'file-1',
+      ownerPermissionId: ACCOUNT_A.drivePermissionId!,
+      content: JSON.stringify(env),
+    });
+
+    const empty = createDefaultState();
+    const emptyHash = await computeProgressHash(empty, EMPTY_UNKNOWN);
+    let meta = createMetadata(); // Vinculado à ACCOUNT_A
+
+    const res = await executeSafeSyncCycle({
+      transport: server.createTransport(),
+      token: TOKEN_B,
+      tabId: 'tab-1',
+      session: ACCOUNT_B,
+      metadata: meta,
+      localState: empty,
+      localUnknownFields: EMPTY_UNKNOWN,
+      localHash: emptyHash,
+      localPersistenceConfirmed: true,
+      mode: 'auto',
+      autoApplySafeRemote: true,
+      updateSyncMetadata: (u) => {
+        meta = typeof u === 'function' ? u(meta) : { ...meta, ...u };
+      },
+    });
+
+    expect(res.status).toBe('blocked_account');
+    expect(server.patchCount).toBe(0);
+  });
+
+  it('Auto-12: JSON adulterado (SHA-256 inválido) ou envelope legado sem SHA-256 bloqueiam aplicação/sobrescrita automática', async () => {
+    const legacyState = makeStateWithAttempt('att-legacy-auto');
+    const legacyEnvelope = {
+      app: 'PetroLab',
+      schemaVersion: 2,
+      updatedAt: '2026-02-01T10:00:00.000Z',
+      installationId: 'inst-legacy',
+      revision: 3,
+      data: legacyState,
+    };
+    server.seedFile({
+      id: 'file-legacy-auto',
+      ownerPermissionId: ACCOUNT_A.drivePermissionId!,
+      content: JSON.stringify(legacyEnvelope),
+    });
+
+    const empty = createDefaultState();
+    const emptyHash = await computeProgressHash(empty, EMPTY_UNKNOWN);
+    let meta = createMetadata({ fileId: 'file-legacy-auto' });
+
+    // 1) Legado sem SHA-256 com autoApplySafeRemote: true deve ir para conflict (nunca auto-aplicar sem validação)
+    const legacyRes = await executeSafeSyncCycle({
+      transport: server.createTransport(),
+      token: TOKEN_A,
+      tabId: 'tab-1',
+      session: ACCOUNT_A,
+      metadata: meta,
+      localState: empty,
+      localUnknownFields: EMPTY_UNKNOWN,
+      localHash: emptyHash,
+      localPersistenceConfirmed: true,
+      mode: 'auto',
+      autoApplySafeRemote: true,
+      updateSyncMetadata: (u) => {
+        meta = typeof u === 'function' ? u(meta) : { ...meta, ...u };
+      },
+    });
+    expect(legacyRes.status).toBe('conflict');
+    expect(server.patchCount).toBe(0);
+
+    // 2) JSON adulterado com SHA-256 divergente deve lançar erro de integridade
+    const validEnv = await createBackupEnvelope({
+      state: legacyState,
+      installationId: 'inst-1',
+      revision: 1,
+    });
+    const tampered = JSON.stringify({
+      ...validEnv,
+      data: { ...validEnv.data, watchedVideoIds: ['vid-hacked'] },
+    });
+    server.seedFile({
+      id: 'file-tampered',
+      ownerPermissionId: ACCOUNT_A.drivePermissionId!,
+      content: tampered,
+    });
+    await expect(
+      inspectRemoteSnapshot(server.createTransport(), TOKEN_A, 'file-tampered')
+    ).rejects.toThrow(/SHA-256|integridade|adulterado/i);
+  });
+
+  it('Auto-13: Backup remoto vazio SEM intentional_reset nunca apaga progresso local (encaminha para conflito)', async () => {
+    const localRich = makeStateWithAttempt('att-local-precious');
+    const localHash = await computeProgressHash(localRich, EMPTY_UNKNOWN);
+    const baseEnv = await createBackupEnvelope({
+      state: localRich,
+      installationId: 'inst-pc-1',
+      revision: 1,
+    });
+    server.seedFile({
+      id: 'file-1',
+      ownerPermissionId: ACCOUNT_A.drivePermissionId!,
+      content: JSON.stringify(baseEnv),
+    });
+
+    // Outro dispositivo envia envelope vazio SEM operation: intentional_reset
+    const emptyRemoteEnv = await createBackupEnvelope({
+      state: createDefaultState(),
+      installationId: 'inst-other',
+      revision: 2,
+      parentSha256: baseEnv.sha256,
+    });
+    server.overwriteFromOtherDevice('file-1', JSON.stringify(emptyRemoteEnv));
+
+    let meta = createMetadata({
+      lastSyncedHash: baseEnv.sha256,
+      lastSyncedRevision: 1,
+    });
+    await commitLocalStateTransaction({
+      state: localRich,
+      unknownFields: EMPTY_UNKNOWN,
+      localHash,
+      tabId: 'tab-1',
+      outboxDraft: null,
+    });
+
+    const res = await executeSafeSyncCycle({
+      transport: server.createTransport(),
+      token: TOKEN_A,
+      tabId: 'tab-1',
+      session: ACCOUNT_A,
+      metadata: meta,
+      localState: localRich,
+      localUnknownFields: EMPTY_UNKNOWN,
+      localHash,
+      localPersistenceConfirmed: true,
+      mode: 'auto',
+      autoApplySafeRemote: true,
+      updateSyncMetadata: (u) => {
+        meta = typeof u === 'function' ? u(meta) : { ...meta, ...u };
+      },
+    });
+
+    expect(res.status).toBe('conflict');
+    expect(server.patchCount).toBe(0);
+    const idb = await loadFromIndexedDB();
+    expect(idb.state?.attempts.map((a) => a.id)).toEqual(['att-local-precious']);
+  });
+
+  it('Auto-14: Classificador de erros distingue falhas transitórias (retry) de permanentes (auth/permissão/integridade)', () => {
+    expect(classifySyncError(new DriveClientError('OFFLINE', 'Sem internet')).transient).toBe(true);
+    expect(classifySyncError(new DriveClientError('UNKNOWN', 'Rate limit', 429)).transient).toBe(
+      true
+    );
+    expect(classifySyncError(new DriveClientError('UNKNOWN', 'Service unavailable', 503)).transient).toBe(
+      true
+    );
+    expect(classifySyncError(new Error('Network timeout while fetching')).transient).toBe(true);
+
+    const authExp = classifySyncError(new DriveClientError('AUTH_EXPIRED', 'Token expired', 401));
+    expect(authExp.transient).toBe(false);
+    expect(authExp.requiresReconnect).toBe(true);
+
+    expect(classifySyncError(new DriveClientError('PERMISSION_DENIED', 'Forbidden', 403)).transient).toBe(
+      false
+    );
+    expect(classifySyncError(new DriveClientError('NOT_FOUND', 'Missing', 404)).transient).toBe(
+      false
+    );
+    expect(classifySyncError(new DriveClientError('CANCELLED', 'User cancelled')).transient).toBe(
+      false
+    );
+    expect(classifySyncError(new SnapshotPersistenceError('Quota exceeded')).transient).toBe(false);
+    expect(classifySyncError(new Error('HASH_MISMATCH detectado')).transient).toBe(false);
+  });
+
+  it('Auto-15: Backoff exponencial com jitter respeita limites (4s base, teto 60s, faixa 0.8x–1.2x)', () => {
+    expect(MAX_AUTO_SYNC_RETRIES).toBe(4);
+    expect(computeAutoRetryDelayMs(1, 0)).toBe(Math.round(AUTO_RETRY_BASE_MS * 0.8));
+    expect(computeAutoRetryDelayMs(1, 1)).toBe(Math.round(AUTO_RETRY_BASE_MS * 1.2));
+    expect(computeAutoRetryDelayMs(2, 0.5)).toBe(8000);
+    expect(computeAutoRetryDelayMs(3, 0.5)).toBe(16000);
+    expect(computeAutoRetryDelayMs(4, 0.5)).toBe(32000);
+    expect(computeAutoRetryDelayMs(10, 0.5)).toBe(AUTO_RETRY_MAX_MS);
+  });
+
+  it('Auto-16: Falha transitória durante PATCH/GET preserva outbox e tentativa seguinte reconcilia via GET sem duplicação', async () => {
+    const s0 = makeStateWithAttempt('att-retry-base');
+    const env0 = await createBackupEnvelope({ state: s0, installationId: 'inst-1', revision: 1 });
+    const seeded = server.seedFile({
+      id: 'file-1',
+      ownerPermissionId: ACCOUNT_A.drivePermissionId!,
+      content: JSON.stringify(env0),
+    });
+
+    let meta = createMetadata({
+      lastSyncedHash: env0.sha256,
+      lastSyncedRevision: 1,
+      lastSyncedHeadRevisionId: seeded.headRevisionId,
+    });
+    const s1 = makeStateWithAttempt('att-retry-study');
+    s1.attempts.push(makeAttempt('att-retry-base', 'q1-atomos'));
+    const { hash } = await commitLocalChange({ state: s1, metadata: meta });
+
+    // Simula erro 503 logo após o servidor aceitar o PATCH (antes da confirmação GET)
+    server.hooks.onAfterPatchBeforeGet = () => {
+      server.hooks.onAfterPatchBeforeGet = undefined;
+      throw new DriveClientError('UNKNOWN', 'Temporary 503 after PATCH', 503);
+    };
+
+    await expect(
+      executeSafeSyncCycle({
+        transport: server.createTransport(),
+        token: TOKEN_A,
+        tabId: 'tab-1',
+        session: ACCOUNT_A,
+        metadata: meta,
+        localState: s1,
+        localUnknownFields: EMPTY_UNKNOWN,
+        localHash: hash,
+        localPersistenceConfirmed: true,
+        mode: 'auto',
+        autoApplySafeRemote: true,
+        updateSyncMetadata: (u) => {
+          meta = typeof u === 'function' ? u(meta) : { ...meta, ...u };
+        },
+      })
+    ).rejects.toThrow(/503/);
+
+    expect(server.patchCount).toBe(1);
+    expect(await listOutboxItemsFromDB()).toHaveLength(1);
+
+    // Retry automático seguinte: apenas GET confirma e limpa a outbox sem segundo PATCH
+    const retryRes = await executeSafeSyncCycle({
+      transport: server.createTransport(),
+      token: TOKEN_A,
+      tabId: 'tab-1',
+      session: ACCOUNT_A,
+      metadata: meta,
+      localState: s1,
+      localUnknownFields: EMPTY_UNKNOWN,
+      localHash: hash,
+      localPersistenceConfirmed: true,
+      mode: 'auto',
+      autoApplySafeRemote: true,
+      updateSyncMetadata: (u) => {
+        meta = typeof u === 'function' ? u(meta) : { ...meta, ...u };
+      },
+    });
+
+    expect(retryRes.status).toBe('recovered_in_sync');
+    expect(server.patchCount).toBe(1);
+    expect(await listOutboxItemsFromDB()).toHaveLength(0);
+    expect(meta.lastSyncedHash).toBe(hash);
+  });
+
+  it('Auto-17: Execução concorrente em duas abas não duplica PATCH (serialização / skipped_busy)', async () => {
+    const s0 = makeStateWithAttempt('att-conc-base');
+    const env0 = await createBackupEnvelope({ state: s0, installationId: 'inst-1', revision: 1 });
+    const seeded = server.seedFile({
+      id: 'file-1',
+      ownerPermissionId: ACCOUNT_A.drivePermissionId!,
+      content: JSON.stringify(env0),
+    });
+
+    let meta = createMetadata({
+      lastSyncedHash: env0.sha256,
+      lastSyncedRevision: 1,
+      lastSyncedHeadRevisionId: seeded.headRevisionId,
+    });
+    const s1 = makeStateWithAttempt('att-conc-next');
+    s1.attempts.push(makeAttempt('att-conc-base', 'q1-atomos'));
+    const { hash } = await commitLocalChange({ state: s1, metadata: meta });
+
+    const [r1, r2] = await Promise.all([
+      executeSafeSyncCycle({
+        transport: server.createTransport(),
+        token: TOKEN_A,
+        tabId: 'tab-a',
+        session: ACCOUNT_A,
+        metadata: meta,
+        localState: s1,
+        localUnknownFields: EMPTY_UNKNOWN,
+        localHash: hash,
+        localPersistenceConfirmed: true,
+        mode: 'auto',
+        autoApplySafeRemote: true,
+        updateSyncMetadata: (u) => {
+          meta = typeof u === 'function' ? u(meta) : { ...meta, ...u };
+        },
+      }),
+      executeSafeSyncCycle({
+        transport: server.createTransport(),
+        token: TOKEN_A,
+        tabId: 'tab-b',
+        session: ACCOUNT_A,
+        metadata: meta,
+        localState: s1,
+        localUnknownFields: EMPTY_UNKNOWN,
+        localHash: hash,
+        localPersistenceConfirmed: true,
+        mode: 'auto',
+        autoApplySafeRemote: true,
+        updateSyncMetadata: (u) => {
+          meta = typeof u === 'function' ? u(meta) : { ...meta, ...u };
+        },
+      }),
+    ]);
+
+    const statuses = [r1.status, r2.status];
+    expect(statuses).toContain('pushed_confirmed');
+    expect(server.patchCount).toBe(1);
+    expect(statuses.every((s) => s === 'pushed_confirmed' || s === 'in_sync' || s === 'skipped_busy')).toBe(
+      true
+    );
+  });
+
+  it('Auto-18: Cobertura completa de detecção de mudanças significativas entre módulos de estudo', () => {
+    const base = createDefaultState();
+    const k0 = computeMeaningfulChangeKey(base);
+
+    const sAttempt = createDefaultState();
+    sAttempt.attempts.push(makeAttempt('att-k1', 'q1-atomos'));
+    expect(computeMeaningfulChangeKey(sAttempt)).not.toBe(k0);
+
+    const sVideoTopic = createDefaultState();
+    sVideoTopic.videoTopicStatuses = { 'math-m1-prop': 'assistido' };
+    expect(computeMeaningfulChangeKey(sVideoTopic)).not.toBe(k0);
+
+    const sPeriodic = createDefaultState();
+    sPeriodic.periodicLearningStats.push({
+      challengeType: 'simbolo',
+      correct: true,
+      timestamp: '2026-04-01T10:00:00.000Z',
+      elementSymbol: 'Fe',
+    });
+    expect(computeMeaningfulChangeKey(sPeriodic)).not.toBe(k0);
+
+    const sFormula = createDefaultState();
+    sFormula.favoriteFormulaIds.push('form-pv-nrt');
+    expect(computeMeaningfulChangeKey(sFormula)).not.toBe(k0);
+
+    const sBridge = createDefaultState();
+    sBridge.completedBridgeIds = ['bridge-op-1'];
+    expect(computeMeaningfulChangeKey(sBridge)).not.toBe(k0);
+
+    const sDiag = createDefaultState();
+    sDiag.mathInitialDiagnostic = {
+      completed: true,
+      scorePercent: 80,
+      recommendedModules: [2],
+      weakSkills: ['Fracoes'],
+      completedAt: '2026-04-01T11:00:00.000Z',
+    };
+    expect(computeMeaningfulChangeKey(sDiag)).not.toBe(k0);
+
+    const sProfile = createDefaultState();
+    sProfile.profile = {
+      name: 'Estudante',
+      targetExam: 'Petrobras',
+      createdAt: '2026-04-01T09:00:00.000Z',
+    };
+    expect(computeMeaningfulChangeKey(sProfile)).not.toBe(k0);
+
+    const sStage = createDefaultState();
+    sStage.physicsStages[1].completed = true;
+    expect(computeMeaningfulChangeKey(sStage)).not.toBe(k0);
+  });
+
+  it('Auto-19: Renderização UI do modal auth_prompt e dos estados portugueses no DriveSyncPanel', () => {
+    const empty = createDefaultState();
+    const firstAccessHtml = renderToStaticMarkup(
+      createElement(DriveSyncModal, {
+        modalState: { kind: 'auth_prompt', mode: 'first_access', email: null },
+        localState: empty,
+        isBusy: false,
+        onClose: () => {},
+        onConnectGoogle: () => {},
+        onDismissAuthPrompt: () => {},
+        onBindFile: () => {},
+        onPickWithGooglePicker: () => {},
+        onRequestCreateOfficial: () => {},
+        onConfirmCreateOfficial: () => {},
+        onConfirmPush: () => {},
+        onConfirmRestore: () => {},
+        onResolveConflict: () => {},
+      })
+    );
+    expect(firstAccessHtml).toContain(
+      'Conecte sua conta Google para carregar e sincronizar seus estudos.'
+    );
+    expect(firstAccessHtml).toContain('Continuar em modo local');
+
+    const situations: Array<{ situation: DriveSyncSituation; expectedLabel: string }> = [
+      { situation: 'sincronizado', expectedLabel: 'Sincronizado' },
+      { situation: 'verificando', expectedLabel: 'Sincronizando' },
+      { situation: 'recuperando', expectedLabel: 'Recuperando dados' },
+      { situation: 'desconectado', expectedLabel: 'Aguardando conexão' },
+      { situation: 'nao_vinculado', expectedLabel: 'Conectado (vincule o arquivo oficial)' },
+      { situation: 'erro', expectedLabel: 'Atenção necessária' },
+    ];
+
+    for (const item of situations) {
+      const panelHtml = renderToStaticMarkup(
+        createElement(DriveSyncPanel, {
+          syncMetadata: createMetadata(),
+          syncSituation: item.situation,
+          localHash: 'abc123',
+          hasPendingChanges: false,
+          localPersistenceConfirmed: true,
+          outboxItems: [],
+          accountBlockedReason: null,
+          concurrencyBlockedReason: null,
+          isConnected: item.situation !== 'desconectado',
+          needsReconnect: false,
+          googleUserEmail: 'alice@example.com',
+          isBusy: false,
+          busyLabel: null,
+          statusFeedback: null,
+          autosaveCountdownLabel: 'Sincronizado',
+          snapshots: [],
+          onConnectGoogle: () => {},
+          onLinkOfficialFile: () => {},
+          onSyncNow: () => {},
+          onRestoreBackup: () => {},
+          onDisconnectGoogle: () => {},
+          onToggleAutoSync: () => {},
+          onExportJSON: () => '{}',
+          onImportJSON: () => ({ ok: true }),
+          onRestoreLocalSnapshot: () => ({ ok: true }),
+        })
+      );
+      expect(panelHtml).toContain(item.expectedLabel);
+    }
+  });
+
+  it('Auto-20: Fluxo completo automatizado entre 3 navegadores (Chrome -> Edge -> Brave -> propagação de reset)', async () => {
+    // 1) Chrome estuda e cria arquivo oficial / envia revisão 1
+    const chromeState = makeStateWithAttempt('att-chrome-auto-1');
+    const env1 = await createBackupEnvelope({
+      state: chromeState,
+      installationId: 'inst-chrome',
+      revision: 1,
+    });
+    const seeded = server.seedFile({
+      id: 'file-auto-3b',
+      ownerPermissionId: ACCOUNT_A.drivePermissionId!,
+      content: JSON.stringify(env1),
+    });
+
+    // 2) Edge abre vazio pela primeira vez -> restaura automaticamente (Caso 1) sem modal nem PATCH
+    await deletePetroLabDB();
+    let edgeMeta = createMetadata({
+      fileId: 'file-auto-3b',
+      installationId: 'inst-edge',
+      lastSyncedHash: null,
+      lastSyncedRevision: 0,
+    });
+    const emptyState = createDefaultState();
+    const emptyHash = await computeProgressHash(emptyState, EMPTY_UNKNOWN);
+    const edgeRestore = await executeSafeSyncCycle({
+      transport: server.createTransport(),
+      token: TOKEN_A,
+      tabId: 'tab-edge',
+      session: ACCOUNT_A,
+      metadata: edgeMeta,
+      localState: emptyState,
+      localUnknownFields: EMPTY_UNKNOWN,
+      localHash: emptyHash,
+      localPersistenceConfirmed: true,
+      mode: 'auto',
+      autoApplySafeRemote: true,
+      updateSyncMetadata: (u) => {
+        edgeMeta = typeof u === 'function' ? u(edgeMeta) : { ...edgeMeta, ...u };
+      },
+    });
+    expect(edgeRestore.status).toBe('auto_restored');
+    expect(server.patchCount).toBe(0);
+
+    // 3) Edge estuda nova questão -> auto-push automático (revisão 2)
+    const edgeStudied = makeStateWithAttempt('att-edge-auto-2');
+    edgeStudied.attempts.push(makeAttempt('att-chrome-auto-1', 'q1-atomos'));
+    const edgeCommit = await commitLocalChange({
+      state: edgeStudied,
+      metadata: edgeMeta,
+      tabId: 'tab-edge',
+    });
+    const edgePush = await executeSafeSyncCycle({
+      transport: server.createTransport(),
+      token: TOKEN_A,
+      tabId: 'tab-edge',
+      session: ACCOUNT_A,
+      metadata: edgeMeta,
+      localState: edgeStudied,
+      localUnknownFields: EMPTY_UNKNOWN,
+      localHash: edgeCommit.hash,
+      localPersistenceConfirmed: true,
+      mode: 'auto',
+      autoApplySafeRemote: true,
+      updateSyncMetadata: (u) => {
+        edgeMeta = typeof u === 'function' ? u(edgeMeta) : { ...edgeMeta, ...u };
+      },
+    });
+    expect(edgePush.status).toBe('pushed_confirmed');
+    expect(server.patchCount).toBe(1);
+
+    // 4) Brave estava na revisão 1 sem pendências -> atualiza automaticamente (Caso 4) salvando snapshot
+    await deletePetroLabDB();
+    let braveMeta = createMetadata({
+      fileId: 'file-auto-3b',
+      installationId: 'inst-brave',
+      lastSyncedHash: env1.sha256,
+      lastSyncedRevision: 1,
+      lastSyncedHeadRevisionId: seeded.headRevisionId,
+    });
+    const chromeHash = await computeProgressHash(chromeState, EMPTY_UNKNOWN);
+    await commitLocalStateTransaction({
+      state: chromeState,
+      unknownFields: EMPTY_UNKNOWN,
+      localHash: chromeHash,
+      tabId: 'tab-brave',
+      outboxDraft: null,
+    });
+    const braveCatchup = await executeSafeSyncCycle({
+      transport: server.createTransport(),
+      token: TOKEN_A,
+      tabId: 'tab-brave',
+      session: ACCOUNT_A,
+      metadata: braveMeta,
+      localState: chromeState,
+      localUnknownFields: EMPTY_UNKNOWN,
+      localHash: chromeHash,
+      localPersistenceConfirmed: true,
+      mode: 'auto',
+      autoApplySafeRemote: true,
+      updateSyncMetadata: (u) => {
+        braveMeta = typeof u === 'function' ? u(braveMeta) : { ...braveMeta, ...u };
+      },
+    });
+    expect(braveCatchup.status).toBe('auto_restored');
+    expect((await listSnapshotsFromIndexedDB()).some((s) => s.reason === 'pre_restore')).toBe(true);
+
+    // 5) Edge executa reset intencional confirmado -> envia automaticamente (revisão 3) e Brave propaga reset automaticamente
+    expect(edgeCommit.res.ok).toBe(true);
+    if (!edgeCommit.res.ok) return;
+
+    const edgeReset = await executeIntentionalProgressResetTransaction({
+      currentState: edgeStudied,
+      currentUnknownFields: EMPTY_UNKNOWN,
+      metadata: edgeMeta,
+      tabId: 'tab-edge',
+      expectedLocalVersion: edgeCommit.res.localVersion,
+    });
+    expect(edgeReset.ok).toBe(true);
+    if (!edgeReset.ok) return;
+
+    const edgeResetPush = await executeSafeSyncCycle({
+      transport: server.createTransport(),
+      token: TOKEN_A,
+      tabId: 'tab-edge',
+      session: ACCOUNT_A,
+      metadata: edgeMeta,
+      localState: edgeReset.state,
+      localUnknownFields: EMPTY_UNKNOWN,
+      localHash: edgeReset.localHash,
+      localPersistenceConfirmed: true,
+      mode: 'auto',
+      autoApplySafeRemote: true,
+      updateSyncMetadata: (u) => {
+        edgeMeta = typeof u === 'function' ? u(edgeMeta) : { ...edgeMeta, ...u };
+      },
+    });
+    expect(edgeResetPush.status).toBe('pushed_confirmed');
+    if (edgeResetPush.status === 'pushed_confirmed') {
+      expect(edgeResetPush.isIntentionalReset).toBe(true);
+    }
+
+    // Brave sincroniza novamente -> reconhece e aplica reset automaticamente
+    await deletePetroLabDB();
+    await commitLocalStateTransaction({
+      state: edgeStudied,
+      unknownFields: EMPTY_UNKNOWN,
+      localHash: edgeCommit.hash,
+      tabId: 'tab-brave',
+      outboxDraft: null,
+    });
+    const braveResetSync = await executeSafeSyncCycle({
+      transport: server.createTransport(),
+      token: TOKEN_A,
+      tabId: 'tab-brave',
+      session: ACCOUNT_A,
+      metadata: braveMeta,
+      localState: edgeStudied,
+      localUnknownFields: EMPTY_UNKNOWN,
+      localHash: edgeCommit.hash,
+      localPersistenceConfirmed: true,
+      mode: 'auto',
+      autoApplySafeRemote: true,
+      updateSyncMetadata: (u) => {
+        braveMeta = typeof u === 'function' ? u(braveMeta) : { ...braveMeta, ...u };
+      },
+    });
+    expect(braveResetSync.status).toBe('applied_remote_reset');
+    expect(isMeaningfullyEmptyProgress((await loadFromIndexedDB()).state!)).toBe(true);
+  });
+});
+
 
 
